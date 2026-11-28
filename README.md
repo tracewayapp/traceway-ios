@@ -298,8 +298,9 @@ There is no `setUser`: `user.id` is an attribute like any other. At most 64
 attributes are kept. `Traceway.instanceId` (`service.instance.id`) and
 `Traceway.currentSessionId` (`session.id`) name this installation and session.
 
-A session ends after 15 minutes without activity or an hour in all; a restart
-or a return from the background inside that time goes on with it. Going to
+A session ends 15 minutes after the user's last activity or the app leaving the
+foreground, whichever came later, or after an hour in all; a restart or a
+return from the background inside that time goes on with it. Going to
 the background and `Traceway.flush` send `traceway.session.update` with the
 session's counters (the replay budget used, picture bytes) and keep them with
 the session on disk, with its memory peak. The app is usually killed in the

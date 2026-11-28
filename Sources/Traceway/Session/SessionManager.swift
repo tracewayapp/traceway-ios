@@ -5,8 +5,9 @@ struct SessionInfo: Equatable {
     let startedAtMs: Int64
 }
 
-/// One session per app run, ended after `inactivityMs` without user
-/// activity or `maxDurationMs` in total. A restart or a return from the
+/// One session per app run, ended `inactivityMs` after the user's last
+/// activity or the app leaving the foreground, whichever came later, or
+/// after `maxDurationMs` in total. A restart or a return from the
 /// background inside the inactivity window continues the same session. A
 /// session the app was killed in, and not opened again inside the window,
 /// is ended by the next start (`onStoredEnd`) before its successor starts,
@@ -108,7 +109,8 @@ final class SessionManager {
     func check() {
         guard let session = current else { return }
         let nowMs = now()
-        let idle = nowMs - lastActivityMs >= inactivityMs
+        // The user was in the app until it left the foreground.
+        let idle = nowMs - endOfActivity >= inactivityMs
         let tooLong = nowMs - session.startedAtMs >= maxDurationMs
         guard idle || tooLong else { return }
         let endedAt = idle ? endOfActivity : nowMs
@@ -128,13 +130,14 @@ final class SessionManager {
            let startedAt = stored["startedAtMs"]?.int,
            let lastActivity = stored["lastActivityMs"]?.int {
             let session = SessionInfo(id: id, startedAtMs: Int64(startedAt))
-            if nowMs - Int64(lastActivity) < inactivityMs, nowMs - Int64(startedAt) < maxDurationMs {
+            let left = stored["leftMs"]?.int.map(Int64.init) ?? Int64(lastActivity)
+            let lastSeen = max(Int64(lastActivity), left)
+            if nowMs - lastSeen < inactivityMs, nowMs - Int64(startedAt) < maxDurationMs {
                 resumed = session
                 segmentIndex = stored["segmentIndex"]?.int ?? 0
             } else if stored["ended"]?.bool != true {
                 // The app was killed in it and not opened again in time.
-                let left = stored["leftMs"]?.int.map(Int64.init) ?? Int64(lastActivity)
-                onStoredEnd(session, max(Int64(lastActivity), left))
+                onStoredEnd(session, lastSeen)
             }
         }
         if resumed == nil { segmentIndex = 0 }
