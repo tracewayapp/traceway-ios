@@ -2212,6 +2212,9 @@ public final class TracewayClient: @unchecked Sendable {
     func killForTesting() {
         queue.sync {
             isShutdown = true
+            // A write still scheduled (`StateStore` writes 250 ms after a
+            // change) would not happen in a killed process either.
+            store.seal()
             opamp?.stop()
             replay.stop()
             metrics.stop()
