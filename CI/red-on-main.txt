@@ -1,0 +1,25 @@
+# The proof that the branch's new tests catch what they test (CI/red-on-main.sh):
+# they run against main's SDK sources and every test listed must fail there.
+#
+# file <commit> <path>: the test file as it is at that commit, written against
+#   main's API (HEAD is the branch's head).
+# test <class>.<method>: a test that must fail against main.
+
+# ios-001, ios-002 (the commit with the failing tests, before the fixes).
+file 2d8a323 Tests/TracewayTests/OTelTestSupport.swift
+file 2d8a323 Tests/TracewayTests/ReplayControllerTests.swift
+file 2d8a323 Tests/TracewayTests/TracewayClientTests.swift
+file 2d8a323 Tests/TracewayTests/WireframeRecorderTests.swift
+file 2d8a323 Tests/TracewayTests/WireframeTestSupport.swift
+test TracewayClientTests.testGoingToTheBackgroundSendsTheSessionsCounters
+test TracewayClientTests.testAFlushSendsTheSessionsCountersOnceWhileTheyDoNotChange
+test TracewayClientTests.testTheNextLaunchEndsASessionTheSystemKilledWithItsOwnCountersAndAttributes
+test WireframeRecorderTests.testAClipCarriesThePicturesItShowsNotEveryRuleThatStillLingers
+test ReplayControllerTests.testAScrollingPictureGridKeepsItsPicturesInEverySegment
+
+# Capture pacing (CAPTURE-RULES.md) and the unified-log reader. The pacer's
+# own tests (CapturePacerTests) test a type main does not have.
+file HEAD Tests/TracewayTests/CaptureRateTests.swift
+file HEAD Tests/TracewayTests/LogReadTests.swift
+test CaptureRateTests.testTheReplayCapturesAtMostFiveTimesASecondAndFiveByDefault
+test LogReadTests.testGoingToTheBackgroundReadsTheUnifiedLog

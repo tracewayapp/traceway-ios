@@ -18,6 +18,8 @@ Four layers, matching `.github/workflows/tests.yml`:
 ./Scripts/test.sh device   # device-arch build-for-testing compile check
 ```
 
+A manual run with `red_on_main` (`gh workflow run tests.yml --ref <branch> -f red_on_main=true`) adds a Linux job that runs the branch's new tests against `main`'s SDK sources and passes only when each of them fails there ([`CI/red-on-main.sh`](red-on-main.sh), [`CI/red-on-main.txt`](red-on-main.txt)): the proof that a fix's tests catch what they test.
+
 Release publishes after the Linux and macOS jobs and the same iOS Simulator XCTest workflow used for pull requests. Run `ruby CI/test_release_gate.rb` to check that dependency and `CI/signals/test.sh` to exercise the native signal chain on a Linux or macOS host. `CI/signals/test.sh -fsanitize=thread` also checks concurrent reconfiguration under ThreadSanitizer. The script compiles with `$CC` when it is set, else with `cc`, else with `clang` (the `swift` Docker image of the Linux job has `clang` and no `cc`).
 
 The simulator and device layers use an Xcode project generated from
