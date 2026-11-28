@@ -95,7 +95,9 @@ jobs:
               tag = re.sub(r"[^A-Za-z0-9]", "", str(spec.get("tag", env["TAG"])))
               ref = str(spec.get("ref", ""))
               name = scenario + (f"@{ref}" if ref else "") + (f"-{tag}" if tag else "")
-              return {"name": name, "scenario": scenario, "ref": ref, "tag": tag,
+              # Artifact names take no slash (a branch ref may have one).
+              artifact = re.sub(r"[^A-Za-z0-9._-]+", "-", scenario + (f"-{ref}" if ref else "") + (f"-{tag}" if tag else ""))
+              return {"name": name, "artifact": artifact, "scenario": scenario, "ref": ref, "tag": tag,
                       "variants": str(spec.get("variants", env["VARIANTS"])),
                       "repetitions": str(spec.get("repetitions", env["REPETITIONS"])),
                       "warmup": str(spec.get("warmup", 1)),
@@ -209,7 +211,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fieldtest-ios-${{ inputs.mode }}-${{ matrix.job.scenario }}${{ matrix.job.ref != '' && format('-{0}', matrix.job.ref) || '' }}${{ matrix.job.tag != '' && format('-{0}', matrix.job.tag) || '' }}
+          name: fieldtest-ios-${{ inputs.mode }}-${{ matrix.job.artifact }}
           path: |
             FieldTest/out
             !FieldTest/out/**/*.xcresult
