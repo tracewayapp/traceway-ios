@@ -32,7 +32,7 @@ final class CaptureThreadsTests: XCTestCase {
         // The action the layer has is still the one Core Animation gets.
         let fade = CABasicAnimation(keyPath: "opacity")
         layer.actions = ["opacity": fade]
-        XCTAssertTrue(layer.action(forKey: "opacity") === fade)
+        XCTAssertTrue((layer.action(forKey: "opacity") as AnyObject?) === fade)
         // A view's own layout still runs once.
         final class Counting: UIView {
             var layouts = 0
@@ -48,7 +48,14 @@ final class CaptureThreadsTests: XCTestCase {
     }
 
     func testACaptureReadsOnTheMainThreadOnceAndKeepsTheFrameOffIt() throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 5)
         let label = UILabel(frame: CGRect(x: 10, y: 40, width: 200, height: 30))
         label.text = "before"
         window.addSubview(label)
