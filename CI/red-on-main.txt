@@ -23,3 +23,8 @@ file HEAD Tests/TracewayTests/CaptureRateTests.swift
 file HEAD Tests/TracewayTests/LogReadTests.swift
 test CaptureRateTests.testTheReplayCapturesAtMostFiveTimesASecondAndFiveByDefault
 test LogReadTests.testGoingToTheBackgroundReadsTheUnifiedLog
+
+# A shutdown stops the screen capture at once (the second pacing round's
+# Simulator slowdown).
+file HEAD Tests/TracewayTests/ShutdownCaptureTests.swift
+test ShutdownCaptureTests.testAShutdownStopsTheScreenCaptureWhileItsLastFlushRuns
