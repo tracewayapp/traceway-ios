@@ -53,8 +53,17 @@ protocol ReplaySource: AnyObject {
     /// (`WireframeRasterBudget`): the start of each segment after the
     /// first, in order. Empty when one segment holds them.
     func rasterCuts(sinceMs: Int64, untilMs: Int64) -> [Int64]
+
+    /// How the screen capture kept up since `resetCaptureStats`; nil for a
+    /// source without a capture loop.
+    var captureStats: CapturePacer.Stats? { get }
+
+    /// A new session: its capture stats count from zero.
+    func resetCaptureStats()
 }
 
 extension ReplaySource {
     func rasterCuts(sinceMs: Int64, untilMs: Int64) -> [Int64] { [] }
+    var captureStats: CapturePacer.Stats? { nil }
+    func resetCaptureStats() {}
 }

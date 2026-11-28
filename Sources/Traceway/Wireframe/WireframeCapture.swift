@@ -65,6 +65,42 @@ final class WireframeCapture {
     var isUnmetered: () -> Bool = { NetworkState.shared.isUnmetered }
     /// The pictures shown lately and their rules.
     let images = WireframeImages()
+    /// Single-line widths by text, font and size (or the attributed text):
+    /// a label that did not change is not measured again on every capture.
+    private var plainWidths: [TextWidthKey: CGFloat] = [:]
+    private let attributedWidths: NSCache<NSAttributedString, NSNumber> = {
+        let cache = NSCache<NSAttributedString, NSNumber>()
+        cache.countLimit = 1000
+        return cache
+    }()
+    private static let maxPlainWidths = 2000
+
+    private struct TextWidthKey: Hashable {
+        let text: String
+        let font: String
+        let size: CGFloat
+    }
+
+    /// The width `raw` (or `attributed`) takes on one line in `font`.
+    private func textWidth(_ attributed: NSAttributedString?, _ raw: String, _ font: UIFont) -> CGFloat {
+        if let attributed = attributed, attributed.length > 0 {
+            if let known = attributedWidths.object(forKey: attributed) { return CGFloat(known.doubleValue) }
+            let width = attributed.size().width
+            attributedWidths.setObject(NSNumber(value: Double(width)), forKey: NSAttributedString(attributedString: attributed))
+            return width
+        }
+        let key = TextWidthKey(text: raw, font: font.fontName, size: font.pointSize)
+        if let known = plainWidths[key] { return known }
+        if plainWidths.count >= WireframeCapture.maxPlainWidths { plainWidths.removeAll(keepingCapacity: true) }
+        let width = (raw as NSString).size(withAttributes: [.font: font]).width
+        plainWidths[key] = width
+        return width
+    }
+
+    /// Whether the last capture saw a scroll view moving or a layer
+    /// animating: the screen goes on changing without a layer change of its
+    /// own, so the next tick captures again.
+    private(set) var sawMotion = false
     /// Whether this capture may show pictures: decided once per frame, so
     /// a picture captured on Wi-Fi stays in that frame.
     private var picturesAllowed = false
@@ -121,6 +157,7 @@ final class WireframeCapture {
         blurRects = []
         hostTexts = []
         shownGlyphs = []
+        sawMotion = false
         picturesAllowed = imagePolicy.allowsCapture(unmetered: imagePolicy == .wifi && isUnmetered())
 
         let width = Double(size.width), height = Double(size.height)
@@ -376,6 +413,13 @@ final class WireframeCapture {
         if view.isHidden || view is TracewayIdentifierMarkerView { return }
         let layer = view.layer.presentation() ?? view.layer
         if layer.isHidden || layer.opacity < 0.01 { return }
+        if !sawMotion {
+            if let scroll = view as? UIScrollView, scroll.isTracking || scroll.isDragging || scroll.isDecelerating {
+                sawMotion = true
+            } else if view.layer.animationKeys()?.isEmpty == false {
+                sawMotion = true
+            }
+        }
         guard let wrapper = wrapperTransform(view.layer, scope) else { return }
         var scope = scope
         if wrapper != .identity { scope.transform = scope.transform.then(wrapper) }
@@ -675,6 +719,7 @@ final class WireframeCapture {
         budget -= 1
         let layer = model.presentation() ?? model
         if layer.isHidden || layer.opacity < 0.01 || WireframeCapture.cutsOut(layer) { return }
+        if !sawMotion, model.animationKeys()?.isEmpty == false { sawMotion = true }
         guard let p = place(layer, scope) else { return }
         let info = ClassInfo.of(model)
         if info.kind == .skip { return }
@@ -994,12 +1039,7 @@ final class WireframeCapture {
         // to its text) is one line in the replay too: the browser's font is
         // a little wider and would wrap its last word.
         if label.numberOfLines == 1 || p.height < Double(font.lineHeight) * 1.6 {
-            let measured: CGFloat
-            if let attributed = attributedText, attributed.length > 0 {
-                measured = attributed.size().width
-            } else {
-                measured = (raw as NSString).size(withAttributes: [.font: font]).width
-            }
+            let measured = textWidth(attributedText, raw, font)
             let truncating: Bool
             switch label.lineBreakMode {
             case .byTruncatingTail, .byTruncatingHead, .byTruncatingMiddle: truncating = true

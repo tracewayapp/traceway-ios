@@ -1,0 +1,121 @@
+import XCTest
+@testable import Traceway
+
+/// The capture rules (CAPTURE-RULES.md) on a fake clock.
+final class CapturePacerTests: XCTestCase {
+    /// Ticks every `stepMs` from `from` for `durationMs`; each capture
+    /// finishes at once with `mainMs` and `totalMs`. The capture starts.
+    @discardableResult
+    private func drive(_ pacer: CapturePacer, from: Int64 = 0, durationMs: Int64, stepMs: Int64 = 50,
+                       dirty: Bool = true, mainMs: Double = 2, totalMs: Double = 3) -> [Int64] {
+        var starts: [Int64] = []
+        var now = from
+        while now < from + durationMs {
+            if pacer.tick(nowMs: now, dirty: dirty) == .capture {
+                starts.append(now)
+                pacer.finished(readAtMs: now, mainMs: mainMs, totalMs: totalMs)
+            }
+            now += stepMs
+        }
+        return starts
+    }
+
+    func testNeverMoreThanFiveCaptureStartsInAnySecond() {
+        let pacer = CapturePacer(fps: 5)
+        let starts = drive(pacer, durationMs: 10_000, stepMs: 10)
+        XCTAssertEqual(starts.count, 50)
+        for (i, start) in starts.enumerated() {
+            XCTAssertLessThanOrEqual(starts[i...].prefix { $0 < start + 1000 }.count, 5, "the second from \(start) ms")
+        }
+        XCTAssertEqual(pacer.stats.medianRate, 5)
+    }
+
+    func testABusyCaptureDropsTicksInsteadOfQueueingThem() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertEqual(pacer.tick(nowMs: 0, dirty: true), .capture)
+        // The read waits for a busy main thread: the ticks meanwhile go.
+        for now in stride(from: Int64(200), through: 1000, by: 200) {
+            XCTAssertEqual(pacer.tick(nowMs: now, dirty: true), .busy)
+        }
+        pacer.finished(readAtMs: 1050, mainMs: 3, totalMs: 1060)
+        XCTAssertEqual(pacer.stats.dropped, 5)
+        // One capture follows, not the five that were dropped.
+        XCTAssertEqual(pacer.tick(nowMs: 1100, dirty: true), .capture)
+        pacer.finished(readAtMs: 1100, mainMs: 1, totalMs: 2)
+        XCTAssertEqual(pacer.tick(nowMs: 1150, dirty: true), .wait)
+        XCTAssertEqual(pacer.stats.captures, 2)
+    }
+
+    func testSlowCapturesLowerTheRateDownToOneASecondAndFastOnesRestoreIt() {
+        let pacer = CapturePacer(fps: 5)
+        var intervals: [Int64] = []
+        var now: Int64 = 0
+        for _ in 0..<6 {
+            while pacer.tick(nowMs: now, dirty: true) != .capture { now += 10 }
+            pacer.finished(readAtMs: now, mainMs: 3, totalMs: 1200)
+            intervals.append(pacer.intervalMs)
+        }
+        XCTAssertEqual(intervals, [400, 800, 1000, 1000, 1000, 1000])
+        // A main-thread read over 8 ms is falling behind as well.
+        let reads = CapturePacer(fps: 5)
+        XCTAssertEqual(reads.tick(nowMs: 0, dirty: true), .capture)
+        reads.finished(readAtMs: 0, mainMs: 9, totalMs: 10)
+        XCTAssertEqual(reads.intervalMs, 400)
+
+        var restored: [Int64] = []
+        while pacer.intervalMs > pacer.baseIntervalMs, restored.count < 20 {
+            while pacer.tick(nowMs: now, dirty: true) != .capture { now += 10 }
+            pacer.finished(readAtMs: now, mainMs: 1, totalMs: 2)
+            restored.append(pacer.intervalMs)
+        }
+        XCTAssertEqual(restored.last, 200)
+        XCTAssertGreaterThan(restored.count, 2, "step by step, not at once")
+        XCTAssertEqual(restored, restored.sorted(by: >))
+    }
+
+    func testNothingIsCapturedWhileTheScreenIsClean() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertTrue(drive(pacer, durationMs: 5000, dirty: false).isEmpty)
+        XCTAssertEqual(pacer.stats.captures, 0)
+        XCTAssertEqual(pacer.stats.dropped, 0)
+        XCTAssertEqual(pacer.stats.clean, 100)
+        // The first change is captured at the next tick.
+        XCTAssertEqual(pacer.tick(nowMs: 5000, dirty: true), .capture)
+    }
+
+    func testTheMainThreadReadsUseAtMostAHundredMillisecondsOfAnySecond() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertEqual(pacer.tick(nowMs: 0, dirty: true), .capture)
+        // A 120 ms read: the bank is spent for the rest of that second.
+        pacer.finished(readAtMs: 0, mainMs: 120, totalMs: 125)
+        var now: Int64 = 400
+        while now < 1000 {
+            XCTAssertEqual(pacer.tick(nowMs: now, dirty: true), .bank, "at \(now) ms")
+            now += 100
+        }
+        XCTAssertEqual(pacer.tick(nowMs: 1000, dirty: true), .capture)
+        XCTAssertEqual(pacer.stats.dropped, 6)
+    }
+
+    func testFpsIsHeldToFiveAndZeroOrLessIsTheDefault() {
+        XCTAssertEqual(CapturePacer.clampedFps(15), 5)
+        XCTAssertEqual(CapturePacer.clampedFps(0), 5)
+        XCTAssertEqual(CapturePacer.clampedFps(-2), 5)
+        XCTAssertEqual(CapturePacer.clampedFps(3), 3)
+        XCTAssertEqual(CapturePacer(fps: 15).baseIntervalMs, 200)
+        XCTAssertEqual(CapturePacer(fps: 2).baseIntervalMs, 500)
+        XCTAssertEqual(drive(CapturePacer(fps: 2), durationMs: 2000).count, 4)
+    }
+
+    func testStatsAreTheSessionsAndAResetKeepsThePace() {
+        let pacer = CapturePacer(fps: 5)
+        drive(pacer, durationMs: 2000, totalMs: 450)
+        let before = pacer.stats
+        XCTAssertGreaterThan(before.captures, 0)
+        XCTAssertEqual(before.totalMs, 450)
+        pacer.reset()
+        XCTAssertEqual(pacer.stats.captures, 0)
+        XCTAssertNil(pacer.stats.medianRate)
+        XCTAssertEqual(pacer.stats.intervalMs, before.intervalMs)
+    }
+}

@@ -32,8 +32,10 @@ public struct TracewayOptions: @unchecked Sendable {
     /// (`.always`). The remote setting `replay.images` (`wifi` by default)
     /// lowers it, never raises it. Without it, images are placeholders.
     public var replayImages: TracewayImagePolicy
-    /// Most wireframe frames captured per second (1–15). A frame is kept
-    /// only when the screen changed.
+    /// Most wireframe captures per second, 1–5 (5 by default; 0 or less is
+    /// the default, more is held to 5). The screen is captured only when
+    /// something on it may have changed, and less often when captures fall
+    /// behind; a frame is kept only when the screen changed.
     public var fps: Int
     /// Frames in the recording ring; the upper bound of every clip.
     public var maxBufferFrames: Int
@@ -125,6 +127,17 @@ public struct TracewayOptions: @unchecked Sendable {
     /// `@_spi(Testing) import Traceway`.
     @_spi(Testing) public var sessionInactivityTimeoutMs: Int?
 
+    /// `fps` held to 1–5; 0 or less is 5. More is held to 5, and the debug
+    /// log says so once.
+    var effectiveFps: Int {
+        let clamped = CapturePacer.clampedFps(fps)
+        if fps > clamped {
+            Log.debugOnce("fps", "fps \(fps) is more than the \(CapturePacer.maxFps) captures a second the replay "
+                + "takes; it captures at most \(clamped) a second")
+        }
+        return clamped
+    }
+
     /// The inactivity timeout sessions use.
     var effectiveSessionInactivityMs: Int64 {
         guard let ms = sessionInactivityTimeoutMs else { return SessionManager.defaultInactivityMs }
@@ -147,7 +160,7 @@ public struct TracewayOptions: @unchecked Sendable {
         attributes: [String: String] = [:],
         screenCapture: Bool = false,
         replayImages: TracewayImagePolicy = .always,
-        fps: Int = 4,
+        fps: Int = 5,
         maxBufferFrames: Int = 150,
         persistToDisk: Bool = true,
         captureLogs: Bool = true,

@@ -1,0 +1,164 @@
+import Foundation
+
+/// When the wireframe captures the screen, by the rules every Traceway
+/// mobile SDK follows:
+///
+/// - At most 5 captures a second: two capture starts are at least
+///   `minIntervalMs` (200 ms) apart, more for a lower `fps`.
+/// - Only when the screen may have changed (`dirty`).
+/// - Never queued: a tick that comes while a capture is under way is
+///   dropped.
+/// - Falling behind, a capture that took longer than the interval or a
+///   main-thread read over `slowReadMs`, doubles the interval, down to one
+///   capture a second; each fast capture brings it half of the way back.
+/// - The main-thread reads use at most `mainBudgetMs` of any rolling
+///   second; past that, ticks are dropped until the bank refills.
+///
+/// Times are milliseconds on one clock, passed in, so the rules can be
+/// tested on a fake one. Thread-safe.
+final class CapturePacer {
+    static let minIntervalMs: Int64 = 200
+    static let maxIntervalMs: Int64 = 1000
+    static let mainBudgetMs = 100.0
+    static let bankWindowMs: Int64 = 1000
+    static let slowReadMs = 8.0
+    /// The most captures a second, and the rate an `fps` of 0 or less means.
+    static let maxFps = 5
+    private static let maxGaps = 600
+
+    enum Decision: Equatable {
+        /// Read the screen now, then call `finished`.
+        case capture
+        /// Too soon after the last capture.
+        case wait
+        /// Nothing can have changed since the last capture.
+        case clean
+        /// The last capture is still under way: dropped.
+        case busy
+        /// The main thread's time bank is spent: dropped.
+        case bank
+    }
+
+    /// How the capture kept up since the last `reset`.
+    struct Stats: Equatable {
+        var captures: Int
+        /// Ticks dropped because a capture was under way or the time bank
+        /// was spent.
+        var dropped: Int
+        /// Ticks that found nothing changed.
+        var clean: Int
+        /// Captures a second, from the median time between capture starts.
+        var medianRate: Double?
+        /// Average milliseconds per capture on the main thread, and in all.
+        var mainMs: Double
+        var totalMs: Double
+        var intervalMs: Int64
+    }
+
+    /// `fps` held to 1–5; 0 or less is 5.
+    static func clampedFps(_ fps: Int) -> Int {
+        fps <= 0 ? maxFps : min(fps, maxFps)
+    }
+
+    let baseIntervalMs: Int64
+    private let lock = NSLock()
+    private var interval: Int64
+    private var lastStart: Int64?
+    private var underWay = false
+    private var reads: [(at: Int64, ms: Double)] = []
+    private var gaps: [Int64] = []
+    private var nextGap = 0
+    private var captures = 0
+    private var dropped = 0
+    private var clean = 0
+    private var mainSum = 0.0
+    private var totalSum = 0.0
+
+    init(fps: Int) {
+        baseIntervalMs = max(CapturePacer.minIntervalMs, 1000 / Int64(CapturePacer.clampedFps(fps)))
+        interval = baseIntervalMs
+    }
+
+    /// The interval capture starts keep now.
+    var intervalMs: Int64 {
+        lock.lock(); defer { lock.unlock() }
+        return interval
+    }
+
+    /// A tick of the capture clock at `nowMs`; `dirty` when something on
+    /// screen may have changed since the last capture.
+    func tick(nowMs: Int64, dirty: Bool) -> Decision {
+        lock.lock(); defer { lock.unlock() }
+        if underWay {
+            dropped += 1
+            return .busy
+        }
+        if let last = lastStart, nowMs - last < interval { return .wait }
+        guard dirty else {
+            clean += 1
+            return .clean
+        }
+        reads.removeAll { nowMs - $0.at >= CapturePacer.bankWindowMs }
+        if reads.reduce(0, { $0 + $1.ms }) >= CapturePacer.mainBudgetMs {
+            dropped += 1
+            return .bank
+        }
+        if let last = lastStart { addGap(nowMs - last) }
+        lastStart = nowMs
+        underWay = true
+        captures += 1
+        return .capture
+    }
+
+    /// The capture `tick` started is done: its main-thread read began at
+    /// `readAtMs` and took `mainMs`; from its start to its end it took
+    /// `totalMs`.
+    func finished(readAtMs: Int64, mainMs: Double, totalMs: Double) {
+        lock.lock(); defer { lock.unlock() }
+        underWay = false
+        reads.append((readAtMs, mainMs))
+        mainSum += mainMs
+        totalSum += totalMs
+        if totalMs > Double(interval) || mainMs > CapturePacer.slowReadMs {
+            interval = min(interval * 2, CapturePacer.maxIntervalMs)
+        } else if interval > baseIntervalMs, totalMs * 2 <= Double(interval), mainMs * 2 <= CapturePacer.slowReadMs {
+            interval = max(baseIntervalMs, interval - (interval - baseIntervalMs + 1) / 2)
+        }
+    }
+
+    var stats: Stats {
+        lock.lock(); defer { lock.unlock() }
+        var rate: Double?
+        if !gaps.isEmpty {
+            let sorted = gaps.sorted()
+            let median = sorted.count % 2 == 1
+                ? Double(sorted[sorted.count / 2])
+                : Double(sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+            if median > 0 { rate = 1000 / median }
+        }
+        let done = Double(max(captures - (underWay ? 1 : 0), 1))
+        return Stats(captures: captures, dropped: dropped, clean: clean, medianRate: rate,
+                     mainMs: mainSum / done, totalMs: totalSum / done, intervalMs: interval)
+    }
+
+    /// A new session counts from zero; the pace stays as it is.
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        gaps.removeAll()
+        nextGap = 0
+        captures = underWay ? 1 : 0
+        dropped = 0
+        clean = 0
+        mainSum = 0
+        totalSum = 0
+    }
+
+    private func addGap(_ gap: Int64) {
+        if gaps.count < CapturePacer.maxGaps {
+            gaps.append(gap)
+        } else {
+            gaps[nextGap] = gap
+            nextGap = (nextGap + 1) % CapturePacer.maxGaps
+        }
+    }
+}

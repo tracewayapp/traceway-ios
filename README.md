@@ -604,8 +604,11 @@ TracewayOptions(screenCapture: true)
 ### Wireframe
 
 The replay is a wireframe only: no screenshot and no video of the screen is
-ever recorded. Up to `fps` times a second (4 by default) the SDK walks the
-app's windows and turns what they show into HTML: views with their background
+ever recorded. When something on screen may have changed, at most `fps` times
+a second (5 by default, at most 5) and less often when captures fall behind
+(at most 100 ms of the main thread in any second), the SDK walks the app's
+windows at the end of a run-loop pass and turns what they show into HTML;
+the rest of the work runs off the main thread. Views with their background
 colors, gradients, corners, borders, shadows, opacity, clipping, transforms
 and scroll positions; labels with their font size, weight, style and color,
 alignment, line breaking and rich text runs; buttons, text fields and text
@@ -867,7 +870,7 @@ Swift 6); `collection` must hold JSON values only.
 | `attributes` | `[:]` | Attributes attached to every record |
 | `screenCapture` | `false` | Record a wireframe replay |
 | `replayImages` | `.always` | Most the replay may do with pictures: `.off`, `.wifi`, `.always` (see [Images](#images)) |
-| `fps` | `4` | Most wireframe frames captured per second (1–15) |
+| `fps` | `5` | Most wireframe captures per second (1–5; more is held to 5). The screen is captured only when it may have changed |
 | `maxBufferFrames` | `150` | Frames in the replay ring; the upper bound of every clip |
 | `persistToDisk` | `true` | Keep state and undelivered telemetry on disk; record hard crashes |
 | `captureLogs` | `true` | Record log lines: `Traceway.log`, the unified log (iOS 15+), and `print` with `captureStdout` |

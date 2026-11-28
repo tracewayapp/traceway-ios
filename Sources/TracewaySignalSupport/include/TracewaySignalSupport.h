@@ -17,4 +17,10 @@ void tw_install_signal(int signo, tw_signal_callback callback);
 void tw_uninstall_signal(int signo, tw_signal_callback callback);
 void tw_forward_signal(int signo, siginfo_t *info, void *context, tw_signal_callback callback);
 
+/// Something on screen may have changed (a layer property, layout, drawing,
+/// a touch): the wireframe captures again. Lock-free; any thread.
+void tw_mark_screen_changed(void);
+/// How many times the screen was marked changed so far.
+unsigned long long tw_screen_changes(void);
+
 #endif

@@ -536,9 +536,10 @@ final class WireframeRecorderTests: XCTestCase {
     }
 
     func testTheFrameRateAndTheRingAreClamped() {
-        XCTAssertEqual(WireframeRecorder(fps: 0).fps, 1)
-        XCTAssertEqual(WireframeRecorder(fps: 60).fps, 15)
-        XCTAssertEqual(WireframeRecorder().fps, 4)
+        // At most 5 captures a second (CAPTURE-RULES.md); 0 is the default.
+        XCTAssertEqual(WireframeRecorder(fps: 0).fps, 5)
+        XCTAssertEqual(WireframeRecorder(fps: 60).fps, 5)
+        XCTAssertEqual(WireframeRecorder().fps, 5)
         let tiny = recorder(maxFrames: 0)
         for i in 0..<4 {
             clock += 100

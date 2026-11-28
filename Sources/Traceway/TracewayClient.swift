@@ -325,7 +325,7 @@ public final class TracewayClient: @unchecked Sendable {
         transport = endpoints.map { ServerAnswerWatch(inner: network, base: $0.base) } ?? network
         recordings = RecordingsTransport(url: endpoints?.recordings, token: token ?? "", transport: transport)
         // A streamed segment must leave before the frame ring wraps.
-        let fps = min(max(options.fps, 1), 15)
+        let fps = options.effectiveFps
         let ringMs = min(max(1, options.maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000 / fps
         var sessionsRef: (() -> SessionManager?)?
         replay = ReplayController(
@@ -618,7 +618,7 @@ public final class TracewayClient: @unchecked Sendable {
         }
         if !off.isEmpty { parts.append("\(list(off)) off") }
         let replay = options.screenCapture && !standalone
-            ? "replay on, \(min(max(options.fps, 1), 15)) fps"
+            ? "replay on, up to \(options.effectiveFps) captures a second"
             : "replay off"
         let server = endpoints?.base ?? "standalone (telemetry only)"
         return "started (\(TracewaySDK.version)) for \(server): \(parts.joined(separator: "; ")); \(replay)"
@@ -1615,6 +1615,12 @@ public final class TracewayClient: @unchecked Sendable {
         let images = sessionImages.flatMap { $0.id == session.id ? $0.policy : nil } ?? control.settings.replayImages
         attrs["traceway.replay.images"] = .string(images.rawValue)
         for (key, value) in replay.budget.snapshot(session.id) { attrs[key] = .int(value) }
+        // How the screen capture kept up: its median rate and the ticks it
+        // dropped (a capture under way, the main thread's time bank spent).
+        if let stats = replay.captureStats, stats.captures > 0 {
+            if let rate = stats.medianRate { attrs["traceway.replay.capture_rate"] = .double((rate * 10).rounded() / 10) }
+            attrs["traceway.replay.dropped_captures"] = .int(stats.dropped)
+        }
         return attrs
     }
 

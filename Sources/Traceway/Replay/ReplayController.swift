@@ -240,6 +240,13 @@ final class ReplayController {
 
     func onSessionStart() {
         sessionCursor = mode == .stream ? now() : nil
+        source?.resetCaptureStats()
+    }
+
+    /// How the recorder's capture kept up in this session, when it records.
+    var captureStats: CapturePacer.Stats? {
+        guard mode != .off else { return nil }
+        return source?.captureStats
     }
 
     /// The app went to the background and may be killed there: a streaming
