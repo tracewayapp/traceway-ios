@@ -116,7 +116,7 @@ final class WireframeRecorder: ReplaySource {
     init(maxFrames: Int = 150, fps: Int = 5, debug: Bool = false, now: @escaping () -> Int64 = Clock.nowMs) {
         self.maxFrames = min(max(2, maxFrames), TracewayOptions.maxBufferFramesLimit)
         self.fps = CapturePacer.clampedFps(fps)
-        pacer = CapturePacer(fps: fps)
+        pacer = CapturePacer(fps: fps, bank: .shared)
         self.debug = debug
         self.now = now
     }
@@ -176,7 +176,7 @@ final class WireframeRecorder: ReplaySource {
     /// held were dropped.
     private func captureAgain() {
         #if canImport(UIKit)
-        onMain { self.readNow() }
+        onMain { self.captureNow() }
         #endif
     }
 
@@ -642,7 +642,8 @@ final class WireframeRecorder: ReplaySource {
         timer.resume()
         captureTimer = timer
         if debug { NSLog("[Traceway] wireframe recorder started (up to %ldfps)", fps) }
-        readNow()
+        // The first frame is there when `start` returns on the main thread.
+        captureNow()
     }
 
     private func stopOnMain() {

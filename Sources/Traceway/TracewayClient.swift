@@ -1377,6 +1377,9 @@ public final class TracewayClient: @unchecked Sendable {
             // The next run must not take this one's end for a crash.
             self.runShutDown()
             self.stopLogCapture()
+            // Nothing more is captured while the last flush runs (it can
+            // take seconds); a client that takes over starts its own.
+            self.replay.stop()
             if let session = self.sessions?.current {
                 self.emitSessionEnd(session, endedAtMs: Clock.nowMs())
                 // The session may go on after a restart: its memory is

@@ -107,6 +107,9 @@ final class PlatformHooks {
         let work = {
             current?.removeObservers()
             current?.vitalsHost?.uninstall()
+            // The screen is this client's now: the recorder of the one it
+            // took over (still shutting down) stops capturing.
+            current?.recorder?.stop()
             let hooks = PlatformHooks(client: client)
             current = hooks
             hooks.addObservers()

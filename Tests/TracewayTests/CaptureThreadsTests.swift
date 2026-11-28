@@ -47,6 +47,23 @@ final class CaptureThreadsTests: XCTestCase {
         XCTAssertEqual(view.layouts, 1)
     }
 
+    /// The second pacing run's Simulator suite slowed down: recorders of
+    /// clients that were shutting down went on capturing the host app until
+    /// their last flush was done. A shutdown stops the capture at once.
+    func testAShutdownStopsTheScreenCaptureAtOnce() throws {
+        TracewayClient.resetForTesting()
+        defer { TracewayClient.resetForTesting() }
+        let client = try TracewayClient.start(
+            token: "token", baseUrl: "https://traceway.example.com",
+            options: TracewayOptions(screenCapture: true, remoteConfig: false),
+            overrides: TracewayTestOverrides(transport: FakeServer())
+        )
+        XCTAssertTrue(spin(upTo: 2) { PlatformHooks.active?.recorder?.isRunning == true })
+        let recorder = try XCTUnwrap(PlatformHooks.active?.recorder)
+        DispatchQueue.global().async { client.shutdown() }
+        XCTAssertTrue(spin(upTo: 2) { !recorder.isRunning }, "stopped when the shutdown starts")
+    }
+
     /// The gallery's failure on the first pacing run: a frame kept on the
     /// capture queue after a later one `captureNow` kept at once.
     func testFramesStayInTheOrderTheyWereReadWhenCapturesInterleave() throws {
