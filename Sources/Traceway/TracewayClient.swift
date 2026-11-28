@@ -1461,7 +1461,8 @@ public final class TracewayClient: @unchecked Sendable {
                 // Stored before it is sent: the app may not live to see the answer.
                 self.metrics.flush(final: true)
             }
-            self.flushSession(completion)
+            // What the app logged since the last read goes with the rest.
+            self.afterLogs { self.flushSession(completion) }
         }
     }
 
@@ -2447,8 +2448,10 @@ extension TracewayClient {
 
     // MARK: Log capture
 
-    /// Reads the app's unified-log entries every 10 seconds, and before an
-    /// exception is recorded (`log.source: oslog`).
+    /// Reads the app's unified-log entries every minute
+    /// (`effectiveLogPollMs`), before an exception is recorded and when the
+    /// app goes to the background (`log.source: oslog`). Each read opens a
+    /// log store: the reads cost the app CPU and memory, so they are rare.
     func startLogCapture(_ reader: OSLogReader) {
         readsOSLog.value = true
         logQueue.async { [weak self] in
@@ -2468,7 +2471,7 @@ extension TracewayClient {
             self?.scheduleLogPoll()
         }
         logTimer = work
-        logQueue.asyncAfter(deadline: .now() + .seconds(10), execute: work)
+        logQueue.asyncAfter(deadline: .now() + .milliseconds(options.effectiveLogPollMs), execute: work)
     }
 
     /// Hands the lines logged since the last read to the client's queue. On

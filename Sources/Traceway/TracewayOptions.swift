@@ -127,6 +127,18 @@ public struct TracewayOptions: @unchecked Sendable {
     /// `@_spi(Testing) import Traceway`.
     @_spi(Testing) public var sessionInactivityTimeoutMs: Int?
 
+    /// Not for apps: how often the unified log is read (`captureLogs`), in
+    /// milliseconds; nil is every 60 s. Each read opens a log store, which
+    /// costs the app CPU and memory; the log is also read before an
+    /// exception is recorded and when the app goes to the background.
+    /// Visible only through `@_spi(Testing) import Traceway`.
+    @_spi(Testing) public var logPollIntervalMs: Int?
+
+    /// How often the unified log is read, held to 1 s–10 min.
+    var effectiveLogPollMs: Int {
+        min(max(logPollIntervalMs ?? 60_000, 1000), 600_000)
+    }
+
     /// `fps` held to 1–5; 0 or less is 5. More is held to 5, and the debug
     /// log says so once.
     var effectiveFps: Int {
