@@ -56,6 +56,9 @@ final class WireframeRecorder: ReplaySource {
     private var maskInputs = true
     private var images: TracewayImagePolicy = .off
     private var resetRequested = false
+    /// Counts the times the frames held were dropped (a stricter setting):
+    /// a frame read before a drop is not kept after it.
+    private var generation = 0
 
     static let maxPointers = 4000
     static let moveIntervalMs: Int64 = 50
@@ -154,6 +157,7 @@ final class WireframeRecorder: ReplaySource {
 
     /// Forgets the frames and touches held. Called with the lock held.
     private func dropRecorded() {
+        generation += 1
         frames.removeAll()
         pointers.removeAll()
         lastMoveMs.removeAll()
@@ -219,6 +223,22 @@ final class WireframeRecorder: ReplaySource {
     @discardableResult
     func push(_ frame: WireframeFrame) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        return pushLocked(frame)
+    }
+
+    /// The same for a frame read while the frames were at `generation`:
+    /// nothing when they were dropped since.
+    private func push(_ frame: WireframeFrame, readAt generation: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard generation == self.generation else { return false }
+        return pushLocked(frame)
+    }
+
+    private func pushLocked(_ frame: WireframeFrame) -> Bool {
+        // A frame read before the last one kept (a blank pushed when the app
+        // left the foreground), or while in the background, is stale.
+        if paused { return false }
+        if let last = frames.last, frame.timestampMs < last.timestampMs { return false }
         if let last = frames.last, last.screen === frame.screen,
            last.width == frame.width, last.height == frame.height {
             return false
@@ -632,8 +652,12 @@ final class WireframeRecorder: ReplaySource {
         keyboardFrame = frame.isEmpty || (screen.map { frame.minY >= $0.maxY } ?? false) ? nil : frame
     }
 
-    /// Captures a frame now, outside the pace. Main thread only.
-    func captureNow() { readNow() }
+    /// Captures a frame now, outside the pace, and returns once it is kept.
+    /// Main thread only.
+    func captureNow() {
+        readNow()
+        captureQueue.sync {}
+    }
 
     /// A tick of the capture clock, on the capture queue: the pacer
     /// decides, and a capture asks the main thread for its read.
@@ -665,7 +689,7 @@ final class WireframeRecorder: ReplaySource {
         captureQueue.async { [weak self] in
             guard let self = self else { return }
             var kept = false
-            if let frame = read.frame { kept = self.push(frame) }
+            if let frame = read.frame { kept = self.push(frame, readAt: read.generation) }
             // A screen that changed may go on changing (an update without a
             // layer change of its own is caught by the capture after it).
             if kept { self.keepCapturing = true }
@@ -677,23 +701,26 @@ final class WireframeRecorder: ReplaySource {
     }
 
     /// Reads the screen and keeps the frame, now (captureNow, a return to
-    /// the foreground, a stricter setting). Main thread only.
+    /// the foreground, a stricter setting). Frames are kept on the capture
+    /// queue in the order they were read. Main thread only.
     private func readNow() {
         let read = readScreen()
-        if let frame = read.frame { push(frame) }
+        guard let frame = read.frame else { return }
+        captureQueue.async { [weak self] in _ = self?.push(frame, readAt: read.generation) }
     }
 
     /// The one main-thread part of a capture: the view tree as immutable
     /// nodes, and how long reading it took.
-    private func readScreen() -> (frame: WireframeFrame?, mainMs: Double) {
+    private func readScreen() -> (frame: WireframeFrame?, mainMs: Double, generation: Int) {
         lock.lock()
         let active = running && !paused
         let mask = maskInputs
         let policy = images
         let reset = resetRequested
         resetRequested = false
+        let generation = self.generation
         lock.unlock()
-        guard active else { return (nil, 0) }
+        guard active else { return (nil, 0, generation) }
         onRead?()
         let capture = self.capture ?? WireframeCapture()
         self.capture = capture
@@ -714,7 +741,7 @@ final class WireframeRecorder: ReplaySource {
             self?.captureSeconds += seconds
             self?.captureCount += 1
         }
-        return (frame, seconds * 1000)
+        return (frame, seconds * 1000, generation)
     }
 
     /// The debug log's capture time (`M-SDK-4`): main thread and in all.

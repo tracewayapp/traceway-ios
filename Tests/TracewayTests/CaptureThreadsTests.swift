@@ -47,6 +47,37 @@ final class CaptureThreadsTests: XCTestCase {
         XCTAssertEqual(view.layouts, 1)
     }
 
+    /// The gallery's failure on the first pacing run: a frame kept on the
+    /// capture queue after a later one `captureNow` kept at once.
+    func testFramesStayInTheOrderTheyWereReadWhenCapturesInterleave() throws {
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 5)
+        let label = UILabel(frame: CGRect(x: 10, y: 40, width: 200, height: 30))
+        window.addSubview(label)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let recorder = WireframeRecorder(maxFrames: 500, fps: 5)
+        recorder.windows = { [window] }
+        let started = Clock.nowMs()
+        recorder.start()
+        defer { recorder.stop() }
+        for step in 0..<20 {
+            label.text = "step \(step)"
+            _ = spin(upTo: 0.07) { false }
+            recorder.captureNow()
+        }
+        let clip = try XCTUnwrap(recorder.captureRecording(clipId: "order", sinceMs: started, untilMs: nil))
+        // Time order and every mutation applying to the page as it is.
+        let mirror = replay(clip.events)
+        XCTAssertTrue(mirror.screen.texts().contains("step 19"))
+    }
+
     func testACaptureReadsOnTheMainThreadOnceAndKeepsTheFrameOffIt() throws {
         let window: UIWindow
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
