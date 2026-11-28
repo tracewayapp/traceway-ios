@@ -28,6 +28,9 @@ final class TracewayTelemetry: Telemetry {
         if let fps = plan.fps { options.fps = fps }
         // Field-test only: lets a CI job see a killed session expire.
         if let ms = settings.sessionInactivityMs { options.sessionInactivityTimeoutMs = ms }
+        // The unified-log reader's A/B (core, core-log10, core-nologs).
+        if let ms = plan.logPollMs { options.logPollIntervalMs = ms }
+        options.captureLogs = plan.captureLogs
         let started = CFAbsoluteTimeGetCurrent()
         Traceway.initialize(token: settings.token, baseUrl: settings.baseUrl, options: options)
         return (CFAbsoluteTimeGetCurrent() - started) * 1000

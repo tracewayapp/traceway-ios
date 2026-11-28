@@ -21,6 +21,8 @@ final class Probe: NSObject {
     private var pendingFrames: [Int] = []
     private var handle: FileHandle?
     private var mainThread: thread_act_t = 0
+    /// Each thread's CPU time (ms) at the last sample, by thread id.
+    private var lastThreadCPU: [UInt64: Double] = [:]
     private var startEpochMs: Int64 = 0
 
     /// Starts sampling; call on the main thread.
@@ -83,15 +85,60 @@ final class Probe: NSObject {
         let process = Probe.processTimes()
         let main = Probe.threadTimes(mainThread)
         let memory = Probe.memory()
-        let line = ProbeSample(
+        var sample = ProbeSample(
             t: now - startEpochMs, epochMs: now,
             cpuUserMs: process.user, cpuSysMs: process.system,
             mainUserMs: main?.user ?? 0, mainSysMs: main?.system ?? 0,
             threads: Probe.threadCount(),
             footprintKb: memory.footprint / 1024, residentKb: memory.resident / 1024,
             frames: frames
-        ).jsonLine
-        write(line)
+        )
+        sample.busiest = busiestThreads()
+        write(sample.jsonLine)
+    }
+
+    /// The three threads that used the most CPU since the last sample, with
+    /// their names. On the probe's queue.
+    private func busiestThreads() -> [ProbeSample.ThreadCPU] {
+        var list: thread_act_array_t?
+        var count: mach_msg_type_number_t = 0
+        guard task_threads(mach_task_self_, &list, &count) == KERN_SUCCESS, let threads = list else { return [] }
+        var now: [UInt64: Double] = [:]
+        var used: [ProbeSample.ThreadCPU] = []
+        for index in 0..<Int(count) {
+            let thread = threads[index]
+            defer { mach_port_deallocate(mach_task_self_, thread) }
+            guard let id = Probe.threadId(thread), let times = Probe.threadTimes(thread) else { continue }
+            let cpu = times.user + times.system
+            now[id] = cpu
+            let delta = cpu - (lastThreadCPU[id] ?? 0)
+            guard delta > 0.05 else { continue }
+            let name = thread == mainThread ? "main" : Probe.threadName(thread)
+            used.append(ProbeSample.ThreadCPU(id: id, name: name, ms: delta))
+        }
+        let size = vm_size_t(Int(count) * MemoryLayout<thread_act_t>.stride)
+        vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: threads)), size)
+        lastThreadCPU = now
+        return Array(used.sorted { $0.ms > $1.ms }.prefix(3))
+    }
+
+    static func threadId(_ thread: thread_act_t) -> UInt64? {
+        var info = thread_identifier_info()
+        var count = mach_msg_type_number_t(MemoryLayout<thread_identifier_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer -> kern_return_t in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                thread_info(thread, thread_flavor_t(THREAD_IDENTIFIER_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? info.thread_id : nil
+    }
+
+    /// The pthread name; empty when unnamed.
+    static func threadName(_ thread: thread_act_t) -> String {
+        guard let pthread = pthread_from_mach_thread_np(thread) else { return "" }
+        var buffer = [CChar](repeating: 0, count: 64)
+        guard pthread_getname_np(pthread, &buffer, buffer.count) == 0 else { return "" }
+        return String(cString: buffer)
     }
 
     private func write(_ line: String) {

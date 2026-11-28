@@ -171,6 +171,11 @@ public struct SDKPlan: Equatable {
     public var debug: Bool
     public var remoteConfig: Bool
     public var fps: Int?
+    /// How often the SDK reads the unified log (its SPI option); nil is the
+    /// SDK's default. `core-log10` reads every 10 s, as 2.1.0 did.
+    public var logPollMs: Int? = nil
+    /// `captureLogs`; `core-nologs` turns the unified-log reader off.
+    public var captureLogs: Bool = true
 
     public static let version = "fieldtest-2.1.0"
     public static let environment = "fieldtest"
@@ -181,6 +186,10 @@ public struct SDKPlan: Equatable {
         switch variant {
         case "core":
             break
+        case "core-log10":
+            plan.logPollMs = 10_000
+        case "core-nologs":
+            plan.captureLogs = false
         case "buffer":
             plan.screenCapture = true
             plan.replayImages = "always"

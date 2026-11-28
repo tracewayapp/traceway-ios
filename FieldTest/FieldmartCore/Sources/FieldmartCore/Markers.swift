@@ -117,6 +117,23 @@ public struct ProbeSample: Equatable {
     public var residentKb: Int64
     /// Intervals between display-link callbacks since the last line, µs.
     public var frames: [Int]
+    /// The threads that used the most CPU since the last line (at most 3),
+    /// to tell bursts of one thread (the unified-log reader, the capture)
+    /// from the rest. Empty where it is not sampled.
+    public var busiest: [ThreadCPU] = []
+
+    public struct ThreadCPU: Equatable {
+        public var id: UInt64
+        /// The thread's name; empty for an unnamed worker thread.
+        public var name: String
+        public var ms: Double
+
+        public init(id: UInt64, name: String, ms: Double) {
+            self.id = id
+            self.name = name
+            self.ms = ms
+        }
+    }
 
     public init(t: Int64, epochMs: Int64, cpuUserMs: Double, cpuSysMs: Double, mainUserMs: Double,
                 mainSysMs: Double, threads: Int, footprintKb: Int64, residentKb: Int64, frames: [Int]) {
@@ -137,7 +154,11 @@ public struct ProbeSample: Equatable {
         return "{\"t\":\(t),\"epochMs\":\(epochMs),\"cpuUserMs\":\(ms(cpuUserMs)),\"cpuSysMs\":\(ms(cpuSysMs)),"
             + "\"mainUserMs\":\(ms(mainUserMs)),\"mainSysMs\":\(ms(mainSysMs)),\"threads\":\(threads),"
             + "\"footprintKb\":\(footprintKb),\"residentKb\":\(residentKb),"
-            + "\"frames\":[\(frames.map(String.init).joined(separator: ","))]}"
+            + "\"frames\":[\(frames.map(String.init).joined(separator: ","))]"
+            + (busiest.isEmpty ? "" : ",\"busiest\":[" + busiest.map {
+                "{\"id\":\($0.id),\"name\":\(Marker.quote($0.name)),\"ms\":\(ms($0.ms))}"
+            }.joined(separator: ",") + "]")
+            + "}"
     }
 }
 
