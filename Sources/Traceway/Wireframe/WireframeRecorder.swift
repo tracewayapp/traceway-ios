@@ -83,6 +83,14 @@ final class WireframeRecorder: ReplaySource {
     private var keepCapturing = false
     /// Main thread: the last read saw a scroll or an animation under way.
     private let sawMotion = Locked(false)
+    /// Main thread: the scroll views the last read saw moving, until they
+    /// have come to rest (then one settle capture).
+    private var movingScrollViews: [WeakScrollView] = []
+
+    private final class WeakScrollView {
+        weak var view: UIScrollView?
+        init(_ view: UIScrollView) { self.view = view }
+    }
     /// Tests: called on the capture queue for each frame kept from a
     /// paced capture, with whether that ran on the main thread.
     var onCaptureProcessed: ((Bool) -> Void)?
@@ -608,6 +616,14 @@ final class WireframeRecorder: ReplaySource {
             tw_mark_screen_changed()
             self?.keyboardFrame = nil
         })
+        // Typing: when it pauses, a settle capture shows what was typed.
+        for name in [UITextField.textDidChangeNotification, UITextView.textDidChangeNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self else { return }
+                tw_mark_screen_changed()
+                self.pacer.typed(atMs: self.now())
+            })
+        }
         setPaused(UIApplication.shared.applicationState == .background)
         // The read runs when the main run loop is about to wait: after the
         // app's UI work of this pass and Core Animation's commit (order
@@ -680,6 +696,7 @@ final class WireframeRecorder: ReplaySource {
     /// Main thread, at the end of a run-loop pass: the read a capture asked
     /// for, then the rest on the capture queue.
     private func readIfRequested() {
+        settleIfAtRest()
         guard let startMs = readRequest.withValue({ request -> Int64? in
             defer { request = nil }
             return request
@@ -698,6 +715,20 @@ final class WireframeRecorder: ReplaySource {
             self.onCaptureProcessed?(Thread.isMainThread)
             self.reportCaptureTime()
         }
+    }
+
+    /// The scroll views the last read saw moving have all come to rest:
+    /// one settle capture shows where they stopped. Main thread, at every
+    /// run-loop pass (a few property reads).
+    private func settleIfAtRest() {
+        guard !movingScrollViews.isEmpty else { return }
+        let moving = movingScrollViews.contains { box in
+            guard let view = box.view else { return false }
+            return view.isTracking || view.isDragging || view.isDecelerating
+        }
+        guard !moving else { return }
+        movingScrollViews = []
+        pacer.settle()
     }
 
     /// Reads the screen and keeps the frame, now (captureNow, a return to
@@ -737,6 +768,9 @@ final class WireframeRecorder: ReplaySource {
         }
         let seconds = CFAbsoluteTimeGetCurrent() - started
         sawMotion.value = capture.sawMotion
+        if !capture.movingScrollViews.isEmpty {
+            movingScrollViews = capture.movingScrollViews.map { WeakScrollView($0) }
+        }
         captureQueue.async { [weak self] in
             self?.captureSeconds += seconds
             self?.captureCount += 1

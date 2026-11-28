@@ -118,4 +118,60 @@ final class CapturePacerTests: XCTestCase {
         XCTAssertNil(pacer.stats.medianRate)
         XCTAssertEqual(pacer.stats.intervalMs, before.intervalMs)
     }
+
+    // MARK: - Amendments (CAPTURE-RULES.md, from the A/B runs)
+
+    func testLongReadsAreOneStepDownAndNeverTheFloor() {
+        // A CI Simulator reads in 9-11 ms: over 8 ms every time.
+        let pacer = CapturePacer(fps: 5)
+        let starts = drive(pacer, durationMs: 10_000, stepMs: 10, mainMs: 10, totalMs: 12)
+        XCTAssertEqual(pacer.intervalMs, 400)
+        XCTAssertEqual(starts.count, 25)
+        XCTAssertEqual(pacer.stats.medianRate, 2.5)
+        // From the floor (a capture that ran into the next tick), long reads
+        // that keep up bring the rate back to that step, not further down.
+        let behind = CapturePacer(fps: 5)
+        var now: Int64 = 0
+        for _ in 0..<4 {
+            while behind.tick(nowMs: now, dirty: true) != .capture { now += 10 }
+            behind.finished(readAtMs: now, mainMs: 3, totalMs: 1200)
+        }
+        XCTAssertEqual(behind.intervalMs, 1000)
+        for _ in 0..<12 {
+            while behind.tick(nowMs: now, dirty: true) != .capture { now += 10 }
+            behind.finished(readAtMs: now, mainMs: 10, totalMs: 12)
+        }
+        XCTAssertEqual(behind.intervalMs, 400)
+    }
+
+    func testATypingPauseGetsACaptureAtTheNextTickWhateverTheInterval() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertEqual(pacer.tick(nowMs: 0, dirty: true), .capture)
+        pacer.finished(readAtMs: 0, mainMs: 3, totalMs: 1200)
+        XCTAssertEqual(pacer.intervalMs, 400)
+        // Keys typed at 100 and 150 ms; the screen marks nothing else.
+        pacer.typed(atMs: 100)
+        pacer.typed(atMs: 150)
+        XCTAssertEqual(pacer.tick(nowMs: 200, dirty: false), .wait)
+        XCTAssertEqual(pacer.tick(nowMs: 400, dirty: false), .clean, "not yet 300 ms after the last key")
+        XCTAssertEqual(pacer.tick(nowMs: 450, dirty: false), .capture, "the pause: what was typed")
+        pacer.finished(readAtMs: 450, mainMs: 3, totalMs: 4)
+        // Once per pause.
+        XCTAssertEqual(pacer.tick(nowMs: 650, dirty: false), .wait)
+        XCTAssertEqual(pacer.tick(nowMs: 1000, dirty: false), .clean)
+    }
+
+    func testASettleWaitsForTheTimeBankAndIsNeverQueued() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertEqual(pacer.tick(nowMs: 0, dirty: true), .capture)
+        pacer.settle()
+        // Under way: the tick is dropped, the settle waits.
+        XCTAssertEqual(pacer.tick(nowMs: 200, dirty: false), .busy)
+        pacer.finished(readAtMs: 0, mainMs: 120, totalMs: 150)
+        // The read spent the bank: the settle waits for it.
+        XCTAssertEqual(pacer.tick(nowMs: 400, dirty: false), .bank)
+        XCTAssertEqual(pacer.tick(nowMs: 1000, dirty: false), .capture)
+        pacer.finished(readAtMs: 1000, mainMs: 2, totalMs: 3)
+        XCTAssertEqual(pacer.tick(nowMs: 1400, dirty: false), .clean, "one capture per settle")
+    }
 }

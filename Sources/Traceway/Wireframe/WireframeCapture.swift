@@ -101,6 +101,9 @@ final class WireframeCapture {
     /// animating: the screen goes on changing without a layer change of its
     /// own, so the next tick captures again.
     private(set) var sawMotion = false
+    /// The scroll views the last capture saw moving: when they have all
+    /// come to rest, one more capture shows where they stopped.
+    private(set) var movingScrollViews: [UIScrollView] = []
     /// Whether this capture may show pictures: decided once per frame, so
     /// a picture captured on Wi-Fi stays in that frame.
     private var picturesAllowed = false
@@ -158,6 +161,7 @@ final class WireframeCapture {
         hostTexts = []
         shownGlyphs = []
         sawMotion = false
+        movingScrollViews = []
         picturesAllowed = imagePolicy.allowsCapture(unmetered: imagePolicy == .wifi && isUnmetered())
 
         let width = Double(size.width), height = Double(size.height)
@@ -413,12 +417,11 @@ final class WireframeCapture {
         if view.isHidden || view is TracewayIdentifierMarkerView { return }
         let layer = view.layer.presentation() ?? view.layer
         if layer.isHidden || layer.opacity < 0.01 { return }
-        if !sawMotion {
-            if let scroll = view as? UIScrollView, scroll.isTracking || scroll.isDragging || scroll.isDecelerating {
-                sawMotion = true
-            } else if view.layer.animationKeys()?.isEmpty == false {
-                sawMotion = true
-            }
+        if let scroll = view as? UIScrollView, scroll.isTracking || scroll.isDragging || scroll.isDecelerating {
+            sawMotion = true
+            movingScrollViews.append(scroll)
+        } else if !sawMotion, view.layer.animationKeys()?.isEmpty == false {
+            sawMotion = true
         }
         guard let wrapper = wrapperTransform(view.layer, scope) else { return }
         var scope = scope

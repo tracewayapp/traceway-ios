@@ -8,12 +8,17 @@ import Foundation
 /// - Only when the screen may have changed (`dirty`).
 /// - Never queued: a tick that comes while a capture is under way is
 ///   dropped.
-/// - Falling behind, a capture that took longer than the interval or a
-///   main-thread read over `slowReadMs`, doubles the interval, down to one
-///   capture a second; each capture that keeps up brings it half of the way
-///   back.
+/// - A capture still under way when the next tick came (it took longer
+///   than its interval) doubles the interval, down to one capture a second.
+///   A main-thread read over `slowReadMs` is one step down only: to at most
+///   twice the base interval, never the floor. Each capture that keeps up
+///   brings the interval half of the way back.
 /// - The main-thread reads use at most `mainBudgetMs` of any rolling
 ///   second; past that, ticks are dropped until the bank refills.
+/// - Settle captures, at the next tick the time bank allows and whatever
+///   the interval: `typingPauseMs` after the last keystroke, and when
+///   `settle()` is asked for (a scroll that came to rest). The replay then
+///   shows the typed text and the final scroll position even at a low rate.
 ///
 /// Times are milliseconds on one clock, passed in, so the rules can be
 /// tested on a fake one. Thread-safe.
@@ -23,6 +28,7 @@ final class CapturePacer {
     static let mainBudgetMs = 100.0
     static let bankWindowMs: Int64 = 1000
     static let slowReadMs = 8.0
+    static let typingPauseMs: Int64 = 300
     /// The most captures a second, and the rate an `fps` of 0 or less means.
     static let maxFps = 5
     private static let maxGaps = 600
@@ -69,6 +75,8 @@ final class CapturePacer {
     private var reads: [(at: Int64, ms: Double)] = []
     private var gaps: [Int64] = []
     private var nextGap = 0
+    private var settlePending = false
+    private var lastKeystroke: Int64?
     private var captures = 0
     private var dropped = 0
     private var clean = 0
@@ -94,10 +102,17 @@ final class CapturePacer {
             dropped += 1
             return .busy
         }
-        if let last = lastStart, nowMs - last < interval { return .wait }
-        guard dirty else {
-            clean += 1
-            return .clean
+        if let typed = lastKeystroke, nowMs - typed >= CapturePacer.typingPauseMs {
+            lastKeystroke = nil
+            settlePending = true
+        }
+        let settling = settlePending
+        if !settling {
+            if let last = lastStart, nowMs - last < interval { return .wait }
+            guard dirty else {
+                clean += 1
+                return .clean
+            }
         }
         reads.removeAll { nowMs - $0.at >= CapturePacer.bankWindowMs }
         if reads.reduce(0, { $0 + $1.ms }) >= CapturePacer.mainBudgetMs {
@@ -107,8 +122,23 @@ final class CapturePacer {
         if let last = lastStart { addGap(nowMs - last) }
         lastStart = nowMs
         underWay = true
+        settlePending = false
         captures += 1
         return .capture
+    }
+
+    /// A key was typed at `nowMs`: when typing pauses for `typingPauseMs`,
+    /// a settle capture follows.
+    func typed(atMs nowMs: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        lastKeystroke = nowMs
+    }
+
+    /// The screen came to rest (a scroll stopped): one capture at the next
+    /// tick the time bank allows.
+    func settle() {
+        lock.lock(); defer { lock.unlock() }
+        settlePending = true
     }
 
     /// The capture `tick` started is done: its main-thread read began at
@@ -120,8 +150,15 @@ final class CapturePacer {
         reads.append((readAtMs, mainMs))
         mainSum += mainMs
         totalSum += totalMs
-        if totalMs > Double(interval) || mainMs > CapturePacer.slowReadMs {
+        let slowStep = min(baseIntervalMs * 2, CapturePacer.maxIntervalMs)
+        if totalMs > Double(interval) {
+            // Still under way when the next tick came: behind, and further
+            // each time.
             interval = min(interval * 2, CapturePacer.maxIntervalMs)
+        } else if mainMs > CapturePacer.slowReadMs {
+            // A long read is one step down from the base rate, no more: on a
+            // slow device every read is long, and the time bank bounds them.
+            interval = interval < slowStep ? slowStep : max(slowStep, interval - (interval - slowStep + 1) / 2)
         } else if interval > baseIntervalMs {
             // Keeping up again: half of the way back to the base rate.
             interval = max(baseIntervalMs, interval - (interval - baseIntervalMs + 1) / 2)
