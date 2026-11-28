@@ -91,6 +91,35 @@ final class AppExitsClientTests: XCTestCase {
         temporaryDirectory().appendingPathComponent("traceway_v2")
     }
 
+    // MARK: - The memory peak of a killed session (ios-001 design)
+
+    func testTheNextLaunchReportsTheMemoryPeakOfASessionKilledInTheBackground() throws {
+        let state = stateDirectory()
+        var client = try start(TracewayOptions(remoteConfig: false), stateDirectory: state)
+        let paused = expectation(description: "paused")
+        client.appPaused { paused.fulfill() }
+        wait(for: [paused], timeout: 5)
+        client.killForTesting()
+        XCTAssertFalse(Decoded(metricBodies.value).metrics.contains { $0.name == "app.memory.peak" },
+                       "the session goes on as far as this run knows")
+        // Not opened again for 20 minutes: the stored session expired.
+        let file = state.appendingPathComponent("state.json")
+        var saved = try XCTUnwrap(try JSON.parse(Data(contentsOf: file)).object)
+        var session = try XCTUnwrap(saved["session"]?.object)
+        for (key, value) in session where key.hasSuffix("Ms") {
+            if let at = value.int { session[key] = JSON(Int64(at) - 20 * 60_000) }
+        }
+        saved["session"] = .object(session)
+        try JSON.object(saved).encodedData().write(to: file)
+        metricBodies = Payloads()
+        client = try start(TracewayOptions(remoteConfig: false), stateDirectory: state)
+        let pausedAgain = expectation(description: "paused again")
+        client.appPaused { pausedAgain.fulfill() }
+        wait(for: [pausedAgain], timeout: 5)
+        XCTAssertTrue(Decoded(metricBodies.value).metrics.contains { $0.name == "app.memory.peak" },
+                      "the killed session's peak, settled at this start")
+    }
+
     // MARK: - MetricKit (§14.1)
 
     func testAMetricKitCrashTheSDKDidNotRecordIsANativeCrashIssue() throws {
