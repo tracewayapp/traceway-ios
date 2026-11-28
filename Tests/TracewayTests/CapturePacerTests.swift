@@ -174,4 +174,17 @@ final class CapturePacerTests: XCTestCase {
         pacer.finished(readAtMs: 1000, mainMs: 2, totalMs: 3)
         XCTAssertEqual(pacer.tick(nowMs: 1400, dirty: false), .clean, "one capture per settle")
     }
+
+    func testTheRecordersOfAProcessShareTheMainThreadsTimeBank() {
+        let bank = MainThreadBank()
+        let first = CapturePacer(fps: 5, bank: bank)
+        let second = CapturePacer(fps: 5, bank: bank)
+        XCTAssertEqual(first.tick(nowMs: 0, dirty: true), .capture)
+        first.finished(readAtMs: 0, mainMs: 110, totalMs: 120)
+        // The other recorder reads the same main thread: its tick waits too.
+        XCTAssertEqual(second.tick(nowMs: 200, dirty: true), .bank)
+        XCTAssertEqual(second.tick(nowMs: 1000, dirty: true), .capture)
+        // A pacer of its own keeps its own bank.
+        XCTAssertEqual(CapturePacer(fps: 5).tick(nowMs: 200, dirty: true), .capture)
+    }
 }

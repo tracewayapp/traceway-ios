@@ -14,7 +14,9 @@ import Foundation
 ///   twice the base interval, never the floor. Each capture that keeps up
 ///   brings the interval half of the way back.
 /// - The main-thread reads use at most `mainBudgetMs` of any rolling
-///   second; past that, ticks are dropped until the bank refills.
+///   second; past that, ticks are dropped until the bank refills. The bank
+///   is the main thread's, so the recorders of a process share it
+///   (`MainThreadBank.shared`).
 /// - Settle captures, at the next tick the time bank allows and whatever
 ///   the interval: `typingPauseMs` after the last keystroke, and when
 ///   `settle()` is asked for (a scroll that came to rest). The replay then
@@ -69,10 +71,10 @@ final class CapturePacer {
 
     let baseIntervalMs: Int64
     private let lock = NSLock()
+    private let bank: MainThreadBank
     private var interval: Int64
     private var lastStart: Int64?
     private var underWay = false
-    private var reads: [(at: Int64, ms: Double)] = []
     private var gaps: [Int64] = []
     private var nextGap = 0
     private var settlePending = false
@@ -83,9 +85,12 @@ final class CapturePacer {
     private var mainSum = 0.0
     private var totalSum = 0.0
 
-    init(fps: Int) {
+    /// `bank`: the main thread's time bank; a pacer of its own by default
+    /// (tests), `.shared` for the recorders of the app.
+    init(fps: Int, bank: MainThreadBank = MainThreadBank()) {
         baseIntervalMs = max(CapturePacer.minIntervalMs, 1000 / Int64(CapturePacer.clampedFps(fps)))
         interval = baseIntervalMs
+        self.bank = bank
     }
 
     /// The interval capture starts keep now.
@@ -114,8 +119,7 @@ final class CapturePacer {
                 return .clean
             }
         }
-        reads.removeAll { nowMs - $0.at >= CapturePacer.bankWindowMs }
-        if reads.reduce(0, { $0 + $1.ms }) >= CapturePacer.mainBudgetMs {
+        if bank.spent(nowMs: nowMs) >= CapturePacer.mainBudgetMs {
             dropped += 1
             return .bank
         }
@@ -147,7 +151,7 @@ final class CapturePacer {
     func finished(readAtMs: Int64, mainMs: Double, totalMs: Double) {
         lock.lock(); defer { lock.unlock() }
         underWay = false
-        reads.append((readAtMs, mainMs))
+        bank.add(atMs: readAtMs, ms: mainMs)
         mainSum += mainMs
         totalSum += totalMs
         let slowStep = min(baseIntervalMs * 2, CapturePacer.maxIntervalMs)
@@ -199,5 +203,28 @@ final class CapturePacer {
             gaps[nextGap] = gap
             nextGap = (nextGap + 1) % CapturePacer.maxGaps
         }
+    }
+}
+
+/// The main thread's capture time in the last second: what the time bank of
+/// `CapturePacer` spends. Thread-safe.
+final class MainThreadBank {
+    /// The app's: every recorder of the process reads on the same main thread.
+    static let shared = MainThreadBank()
+
+    private let lock = NSLock()
+    private var reads: [(at: Int64, ms: Double)] = []
+
+    /// Main-thread milliseconds read in the second before `nowMs`.
+    func spent(nowMs: Int64) -> Double {
+        lock.lock(); defer { lock.unlock() }
+        reads.removeAll { nowMs - $0.at >= CapturePacer.bankWindowMs }
+        return reads.reduce(0) { $0 + $1.ms }
+    }
+
+    func add(atMs: Int64, ms: Double) {
+        lock.lock(); defer { lock.unlock() }
+        reads.append((atMs, ms))
+        if reads.count > 256 { reads.removeFirst(reads.count - 256) }
     }
 }
