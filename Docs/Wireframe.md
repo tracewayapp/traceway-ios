@@ -50,8 +50,8 @@ subtrees) → CSS → diff → rrweb events
    always ends with a capture of where it stopped). At most `fps` (1–5)
    captures a second, never queued: a tick while a capture is under way is
    dropped. A capture slower than its interval, or with a main-thread read
-   over 8 ms, doubles the interval down to 1 a second; fast captures halve
-   the way back. The reads may use at most 100 ms of any second (the time
+   over 8 ms, doubles the interval down to 1 a second; each capture that
+   keeps up halves the way back. The reads may use at most 100 ms of any second (the time
    bank). The read itself, steps 1 to 5, is the capture's one main-thread
    part: it runs when the main run loop is about to wait, after the app's UI
    work and Core Animation's commit; keeping the frame runs on the capture

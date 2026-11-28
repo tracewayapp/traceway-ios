@@ -10,7 +10,8 @@ import Foundation
 ///   dropped.
 /// - Falling behind, a capture that took longer than the interval or a
 ///   main-thread read over `slowReadMs`, doubles the interval, down to one
-///   capture a second; each fast capture brings it half of the way back.
+///   capture a second; each capture that keeps up brings it half of the way
+///   back.
 /// - The main-thread reads use at most `mainBudgetMs` of any rolling
 ///   second; past that, ticks are dropped until the bank refills.
 ///
@@ -121,7 +122,8 @@ final class CapturePacer {
         totalSum += totalMs
         if totalMs > Double(interval) || mainMs > CapturePacer.slowReadMs {
             interval = min(interval * 2, CapturePacer.maxIntervalMs)
-        } else if interval > baseIntervalMs, totalMs * 2 <= Double(interval), mainMs * 2 <= CapturePacer.slowReadMs {
+        } else if interval > baseIntervalMs {
+            // Keeping up again: half of the way back to the base rate.
             interval = max(baseIntervalMs, interval - (interval - baseIntervalMs + 1) / 2)
         }
     }
