@@ -72,7 +72,11 @@ this release.
   missing token, no dSYM or a failed upload with its HTTP status;
   `TRACEWAY_UPLOAD_DEBUG=YES` uploads Debug builds; `TRACEWAY_URL` is read by
   the same rules (Traceway Cloud when unset). The README walks through the
-  build phase, User Script Sandboxing and Debug dSYMs.
+  build phase, User Script Sandboxing and Debug dSYMs. A server that accepts
+  the upload and never answers no longer holds the build phase up for good:
+  15 s to connect, an upload that stands still for 60 s is over (as in the
+  Android Gradle plugin), 10 minutes a file at most, and once the server did
+  not answer the build's other dSYMs are left with a warning.
 - `TracewayOptions`: `reportHangsInDebug` comes after `appHangThresholdMs`, in
   Android's order.
 - Route templates are written `/orders/:id` in every doc, as on the other

@@ -1112,7 +1112,10 @@ it came from, so upload them for every build you ship.
 
 The script never fails a build: a Release build without a token, no dSYM
 found, or a failed upload (with its HTTP status) are Xcode build warnings
-(`warning: traceway: …`). From CI after an archive:
+(`warning: traceway: …`). Nor does it hold one up: it gives a server 15
+seconds to connect, ends an upload that stands still for a minute, and once
+the server did not answer it leaves the other dSYMs of the build. From CI
+after an archive:
 
 ```sh
 TRACEWAY_UPLOAD_TOKEN="$TRACEWAY_UPLOAD_TOKEN" ./Scripts/upload_symbols.sh --dsym-dir build/MyApp.xcarchive/dSYMs

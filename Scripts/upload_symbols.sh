@@ -115,7 +115,14 @@ dwarf_files() {
   return 0
 }
 
+# A build must not wait for a server that is not there or does not answer:
+# 15 s to connect, a transfer that stands still for 60 s is over (as in the
+# Android Gradle plugin), 10 minutes for one file at most, and no retry
+# starts after two minutes. Once the server did not answer, the dSYMs left
+# are not tried: each would wait as long again.
 count=0
+skipped=0
+unreachable=0
 while IFS= read -r dwarf; do
   [ -f "$dwarf" ] || continue
   name="$(basename "$dwarf")"
@@ -124,16 +131,27 @@ while IFS= read -r dwarf; do
     count=$((count + 1))
     continue
   fi
+  if [ "$unreachable" = "1" ]; then
+    skipped=$((skipped + 1))
+    continue
+  fi
   echo "traceway: uploading $name"
-  status="$(curl -sS --retry 2 --retry-connrefused -o /dev/null -w '%{http_code}' \
+  status="$(curl -sS --connect-timeout 15 --max-time 600 --speed-time 60 --speed-limit 1 \
+    --retry 2 --retry-connrefused --retry-max-time 120 -o /dev/null -w '%{http_code}' \
     -H "Authorization: Bearer $token" -F "files=@$dwarf" "$upload_url" || true)"
   case "$status" in
     2??) count=$((count + 1)) ;;
     401|403) warn "upload of $name rejected (HTTP $status): check TRACEWAY_UPLOAD_TOKEN" ;;
-    000|"") warn "upload of $name failed: $upload_url did not answer" ;;
+    000|"")
+      warn "upload of $name failed: $upload_url did not answer"
+      unreachable=1
+      ;;
     *) warn "upload of $name failed (HTTP $status at $upload_url)" ;;
   esac
 done < <(dwarf_files)
+if [ "$skipped" != "0" ]; then
+  warn "$skipped more dSYM binary(ies) not uploaded: $upload_url did not answer"
+fi
 
 if [ "$count" = "0" ] && [ -z "$(dwarf_files)" ]; then
   warn "no dSYM found in $dsym_dir. Set Debug Information Format to \"DWARF with dSYM File\" (Debug builds have none by default), and User Script Sandboxing to No for the app target."
