@@ -272,12 +272,15 @@ final class WireframeRecorder: ReplaySource {
         pushBlankLocked()
     }
 
-    private func pushBlankLocked() {
-        guard let last = frames.last, last.screen != nil else { return }
+    /// True when a blank frame was added: none is while one is the last.
+    @discardableResult
+    private func pushBlankLocked() -> Bool {
+        guard let last = frames.last, last.screen != nil else { return false }
         frames.append(WireframeFrame(
             screen: nil, width: last.width, height: last.height, timestampMs: now(), href: last.href
         ))
         if frames.count > maxFrames { frames.removeFirst(frames.count - maxFrames) }
+        return true
     }
 
     // MARK: - Pointers
@@ -351,7 +354,16 @@ final class WireframeRecorder: ReplaySource {
             || pointers.contains { $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
     }
 
-    func appLeft() { pushBlank() }
+    /// True when the away frame carries this millisecond: pushed by this
+    /// call, or just before it by the recorder's own observer of the
+    /// background, which may hear of it first.
+    @discardableResult
+    func appLeft() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if pushBlankLocked() { return true }
+        guard let last = frames.last, last.screen == nil else { return false }
+        return last.timestampMs >= now()
+    }
 
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload? {
         lock.lock()

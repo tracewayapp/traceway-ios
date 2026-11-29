@@ -343,11 +343,17 @@ final class WireframeRecorderTests: XCTestCase {
         let mirror = Mirror()
         mirror.play(clip.events)
         XCTAssertEqual(mirror.screen.texts(), ["App in the background"])
-        // Away, nothing more happens, and being told twice adds nothing.
+        // Away, nothing more happens, and being told again adds nothing.
         let away = clock
-        r.appLeft()
+        XCTAssertFalse(r.appLeft())
         clock += 10_000
         XCTAssertFalse(r.hasActivity(sinceMs: away, untilMs: clock))
+        // The recorder's own observer heard of the background first, in the same millisecond: the frame is
+        // stamped now, so the segment cut on the way out has to end after it.
+        r.push(frame(screen(["back"])))
+        clock += 5000
+        r.pushBlank()
+        XCTAssertTrue(r.appLeft())
     }
 
     func testAClipStartsAtTheFirstFrameInsideItsWindow() {

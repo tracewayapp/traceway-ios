@@ -187,10 +187,14 @@ final class ReplayController {
     /// `session` overrides the current session, for the one that just
     /// ended. A `timed` cut waits while an earlier clip is still being
     /// assembled, so a slow device does not pile clips up in memory.
-    private func cutSegment(session: String? = nil, timed: Bool = false) {
+    /// `throughNow`: the window takes in what was stamped this very
+    /// millisecond (the away frame of the app leaving), which a window
+    /// ending now leaves to the next one, where a clip does not start
+    /// with it.
+    private func cutSegment(session: String? = nil, timed: Bool = false, throughNow: Bool = false) {
         guard let source = source, let id = session ?? sessionId(), mode == .stream else { return }
         if timed, encodings > 0 { return }
-        let until = now()
+        let until = now() + (throughNow ? 1 : 0)
         let since = sessionCursor ?? until - Int64(segmentMs)
         sessionCursor = until
         guard since < until, source.hasFrames(sinceMs: since, untilMs: until) else { return }
@@ -272,8 +276,8 @@ final class ReplayController {
     /// The app went to the background and may be killed there: a streaming
     /// session uploads what it has, ending with the app away.
     func onPaused() {
-        source?.appLeft()
-        cutSegment()
+        let left = source?.appLeft() ?? false
+        cutSegment(throughNow: left)
     }
 
     /// Runs `completion` on the client's queue once the clips asked for so
@@ -283,6 +287,9 @@ final class ReplayController {
         let done = Unchecked(completion)
         encoder.async { [queue] in queue.async { done.value() } }
     }
+
+    /// Tests: the end of a segment window, as the timer cuts it.
+    func cutSegmentForTesting() { cutSegment(timed: true) }
 
     /// Tests: returns once the clips asked for so far are assembled. Not to
     /// be called on the client's queue.

@@ -28,7 +28,10 @@ final class ClipSource: ReplaySource {
     /// "left" for each `appLeft`, "clip" for each clip asked for, in order.
     var order: [String] { locked { _order } }
 
-    func appLeft() { locked { _order.append("left") } }
+    func appLeft() -> Bool {
+        locked { _order.append("left") }
+        return false
+    }
     var gate: DispatchSemaphore? {
         get { locked { _gate } }
         set { locked { _gate = newValue } }
@@ -486,7 +489,7 @@ final class ReplayControllerTests: XCTestCase {
                 clock.advance(250)
             }
         }
-        onQueue { c.onPaused() }
+        onQueue { c.cutSegmentForTesting() }
         XCTAssertTrue(drain(c))
 
         let segments = uploaded()
