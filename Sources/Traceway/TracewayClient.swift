@@ -1488,9 +1488,16 @@ public final class TracewayClient: @unchecked Sendable {
                 done.leave()
                 return
             }
+            // An exception captured just before the shutdown waits for the
+            // read of the unified log: it is recorded now, without the
+            // lines still unread, or it would find the client stopped.
+            self.runLogWaiters()
             // The next run must not take this one's end for a crash.
             self.runShutDown()
             self.stopLogCapture()
+            // What a streaming session recorded since its last segment goes
+            // up with the last flush, under the session, as when it ends.
+            if let session = self.sessions?.current { self.replay.onSessionEnd(session.id) }
             // Nothing more is captured while the last flush runs (it can
             // take seconds); a client that takes over starts its own.
             self.replay.stop()
@@ -2689,6 +2696,18 @@ extension TracewayClient {
             return taken
         }
         for job in jobs { onQueue(job.value) }
+    }
+
+    /// Runs the work waiting for a log read now, whether the read is done
+    /// or not (the client stops). On the client's queue.
+    private func runLogWaiters() {
+        let jobs = waitingForLogs.withValue { waiting -> [Unchecked<() -> Void>] in
+            let taken = waiting.jobs
+            waiting.read = nil
+            waiting.jobs = []
+            return taken
+        }
+        for job in jobs { job.value() }
     }
 
     /// The lines logged so far, read within `timeout` seconds (a crash is

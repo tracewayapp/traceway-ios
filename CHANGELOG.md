@@ -419,6 +419,11 @@ this release.
   is cut. All of it waited until the clock had caught up with where it was,
   ten minutes for a clock set back by ten. (A step of less than ten seconds
   still costs the frames read until it has passed.)
+- **`shutdown()` sends what was on its way**: an exception captured just
+  before it (it waited for the read of the unified log, and found the SDK
+  stopped when the read was done or half a second had passed), and what a
+  streaming session recorded since its last replay segment, as
+  `TracewayReplay.stop` does.
 - **Crash safety**: coordinates and sizes that are not finite (a view under a
   transform that cannot be inverted) no longer trap; a MetricKit crash with a
   stack of hundreds of frames is read without recursion (it overflowed the

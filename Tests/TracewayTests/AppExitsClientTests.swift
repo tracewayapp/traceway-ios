@@ -551,6 +551,22 @@ final class AppExitsClientTests: XCTestCase {
         XCTAssertEqual(source.ended, 0, "recorded while the read still hung")
     }
 
+    /// An exception captured just before `shutdown()` waits for the read of
+    /// the unified log like any other. The shutdown does not go by it: it
+    /// is recorded before the client stops, without the lines still unread.
+    func testAnExceptionCapturedJustBeforeAShutdownIsRecorded() throws {
+        // A read that does not end before the test lets it.
+        let source = SlowOSLogSource(delay: nil)
+        defer { source.release() }
+        let client = try start(osLog: source)
+        struct Declined: Error {}
+        Traceway.captureException(Declined())
+        client.shutdown()
+        XCTAssertTrue(client.isShutdown)
+        XCTAssertEqual(logs.events("exception").count, 1, "sent by the shutdown's last flush")
+        XCTAssertEqual(source.ended, 0, "the read still hung")
+    }
+
     func testReinitializedClientRequiresItsOwnStdoutOptIn() throws {
         let first = try start(TracewayOptions(recordAllSessions: true, captureStdout: true))
         first.shutdown()
@@ -620,8 +636,10 @@ final class SlowOSLogSource: OSLogEntrySource {
     private let inner = FakeOSLogSource()
     private let delay: TimeInterval?
     private let released = DispatchSemaphore(value: 0)
-    private let open = Locked(false)
-    private let done = Locked(0)
+    // (OpenTelemetry has a `Locked` of its own: a lock by hand here.)
+    private let lock = NSLock()
+    private var open = false
+    private var done = 0
 
     init(delay: TimeInterval?) {
         self.delay = delay
@@ -629,25 +647,37 @@ final class SlowOSLogSource: OSLogEntrySource {
 
     var reads: Int { inner.reads }
     /// The reads that are over.
-    var ended: Int { done.value }
+    var ended: Int {
+        lock.lock(); defer { lock.unlock() }
+        return done
+    }
 
     func add(_ message: String, at date: Date) { inner.add(message, at: date) }
 
     /// Ends the reads that wait, and no later one waits.
     func release() {
-        open.value = true
+        lock.lock()
+        open = true
+        lock.unlock()
         for _ in 0..<8 { released.signal() }
     }
 
     func entries(since: Date, _ visit: (CapturedLogLine) -> Void) throws {
-        if !open.value {
+        lock.lock()
+        let waits = !open
+        lock.unlock()
+        if waits {
             if let delay = delay {
                 _ = released.wait(timeout: .now() + delay)
             } else {
                 released.wait()
             }
         }
-        defer { done.withValue { $0 += 1 } }
+        defer {
+            lock.lock()
+            done += 1
+            lock.unlock()
+        }
         try inner.entries(since: since, visit)
     }
 }
