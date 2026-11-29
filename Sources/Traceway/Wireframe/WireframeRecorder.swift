@@ -715,7 +715,17 @@ final class WireframeRecorder: ReplaySource {
             CFRunLoopObserverInvalidate(observer)
         }
         runLoopObserver = nil
-        readRequest.value = nil
+        // The read a tick asked for goes with the recorder. When that tick
+        // came after the recorder was started again (a stop and a start
+        // from another thread both wait for the main thread, and the clock
+        // of before ticks meanwhile), `stop` has told the pacer already and
+        // the pacer counts this read as under way: it is told again, or it
+        // would wait for the read and find every later tick busy.
+        let dropped = readRequest.withValue { request -> Bool in
+            defer { request = nil }
+            return request != nil
+        }
+        if dropped { pacer.abandon() }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         keyboardFrame = nil

@@ -289,7 +289,9 @@ this release.
 - **Replay turned off and on again**: a recorder stopped while a capture it
   had asked for waited for the main thread (the replay turned off by session
   sampling or a remote setting) captured only at its start once it was turned
-  on again. Stopping now hands that capture back to the pacer.
+  on again. Stopping now hands that capture back to the pacer, also the one
+  a tick asks for between a stop and a start made from another thread (as the
+  SDK makes them) while the main thread is busy.
 - **Replay pictures on scrolling screens.** A clip carries the picture and
   glyph rules of what it shows instead of every rule still lingering from
   the last 30 seconds, and a streamed segment that would pass its 128 KiB of
