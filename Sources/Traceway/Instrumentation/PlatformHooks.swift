@@ -591,11 +591,7 @@ enum NetworkInstrumentation {
     private static var instrumentation: URLSessionInstrumentation?
     private static let lock = NSLock()
 
-    /// `scanningEveryClass`: let the instrumentation look through every
-    /// class of the process, as it does by itself. Only tests ask for it,
-    /// in a process of their own, to compare what is traced with and
-    /// without the scan.
-    static func install(scanningEveryClass: Bool = false) {
+    static func install() {
         lock.lock()
         defer { lock.unlock() }
         guard instrumentation == nil else { return }
@@ -632,12 +628,26 @@ enum NetworkInstrumentation {
         // thread that calls `initialize`: the runtime realizes every class
         // for it (56,000 in the test app, 1.1 to 1.4 s of the main thread
         // on a CI Simulator), and that was most of what `initialize` took.
-        // With an empty list it looks through none. A session's delegate
-        // class is instrumented when the first task of the session resumes,
-        // which the instrumentation does by itself; requests with a
-        // completion handler and `async` requests need no delegate.
-        if !scanningEveryClass { configuration.delegateClassesToInstrument = [] }
+        // Given its classes it looks through those only. A session's
+        // delegate class is instrumented when the first task of the session
+        // resumes, which the instrumentation does by itself, and a request
+        // with a completion handler needs no delegate. What the scan found
+        // besides are the instrumentation's own two task delegates: it
+        // gives an `async` request one of them, and only an instrumented
+        // one is told when the request is over (through the metrics
+        // callback the instrumentation adds), so they are handed to it.
+        configuration.delegateClassesToInstrument = ownDelegateClasses()
         instrumentation = URLSessionInstrumentation(configuration: configuration)
+    }
+
+    /// The task delegates the instrumentation makes for requests that have
+    /// none (internal to it, so found by name). Without them an `async`
+    /// request's span is begun and never ended.
+    static let ownDelegateClassNames = ["URLSessionInstrumentation.AsyncTaskDelegate",
+                                        "URLSessionInstrumentation.FakeDelegate"]
+
+    static func ownDelegateClasses() -> [AnyClass] {
+        ownDelegateClassNames.compactMap { NSClassFromString($0) }
     }
 
     /// The request spans begun and not ended yet (tests).

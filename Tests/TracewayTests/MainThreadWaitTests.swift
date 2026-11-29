@@ -91,10 +91,12 @@ final class MainThreadWaitTests: XCTestCase {
     /// for the gate). `initialize` returns without waiting for it.
     func testInitializeDoesNotWaitForTheClientsQueue() throws {
         let server = GatedServer()
-        _ = try start(server, asAnApp: true)
-        // Only now may the queue go on.
+        let client = try start(server, asAnApp: true)
+        // Only now may the queue go on. (Waited for on the queue itself,
+        // not for a time.)
         server.open()
-        XCTAssertTrue(eventually { !server.requests.isEmpty })
+        client.onQueueSync {}
+        XCTAssertFalse(server.requests.isEmpty, "the client started once its queue was free")
         XCTAssertFalse(server.gaveUp, "initialize returned only once the client's queue was free")
     }
 
@@ -107,6 +109,8 @@ final class MainThreadWaitTests: XCTestCase {
         Traceway.captureMessage("recorded while starting")
         Traceway.captureException(NSError(domain: "launch", code: 7))
         server.open()
+        // The start, then what was recorded, in order, on the client's queue.
+        client.onQueueSync {}
         XCTAssertTrue(eventually(timeout: 10) {
             client.flush(timeout: 1)
             return self.sent("recorded while starting", to: server) && self.sent("launch", to: server)

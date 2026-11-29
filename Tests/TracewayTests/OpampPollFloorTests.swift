@@ -2,8 +2,9 @@ import Foundation
 import XCTest
 @testable import Traceway
 
-/// Polls the server can cause, or the app with attributes that change
-/// often, have a floor: neither makes the client poll in a loop.
+/// Polls the server can cause have a floor: it cannot make the client poll
+/// in a loop. (The floor of the polls attribute changes ask for is in
+/// `ConfigRefreshFloorTests`.)
 final class OpampPollFloorTests: XCTestCase {
     private let queue = DispatchQueue(label: "test.opamp-floor")
 
@@ -29,32 +30,6 @@ final class OpampPollFloorTests: XCTestCase {
         addTeardownBlock { self.queue.sync { client.stop() } }
         Thread.sleep(forTimeInterval: 1)
         XCTAssertLessThanOrEqual(http.requests.count, 3, "polls in one second")
-    }
-
-    /// An attribute that changes all the time (a cart count, the item on
-    /// screen) asks the server again 2 s after each change: twice a minute
-    /// at most, not every 2 s for as long as it changes.
-    func testAnAttributeThatKeepsChangingIsNotAPollEveryTwoSeconds() throws {
-        TracewayClient.resetForTesting()
-        addTeardownBlock { TracewayClient.resetForTesting() }
-        let server = FakeServer()
-        let client = try TracewayClient.start(
-            token: "token", baseUrl: "https://traceway.example.com",
-            options: TracewayOptions(exportDelayMs: 50),
-            overrides: TracewayTestOverrides(transport: server, deviceAttributes: ["os.name": "ios"])
-        )
-        func polls() -> Int { server.requests(to: "/api/otel/v1/opamp").count }
-        XCTAssertTrue(eventually(timeout: 4) { polls() == 1 }, "the start's poll")
-        // The first changes are reported 2 s later, each.
-        client.setAttribute("user.id", "u-42")
-        XCTAssertTrue(eventually(timeout: 4) { polls() == 2 })
-        client.setAttribute("cart.items", "1")
-        XCTAssertTrue(eventually(timeout: 4) { polls() == 3 })
-        for count in 2...12 {
-            client.setAttribute("cart.items", "\(count)")
-            Thread.sleep(forTimeInterval: 0.25)
-        }
-        XCTAssertEqual(polls(), 3, "eleven more changes in 3 s")
     }
 
     /// A server that offers a config with another hash in every answer.

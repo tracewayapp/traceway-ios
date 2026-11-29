@@ -7,7 +7,9 @@ import XCTest
 
 /// The outbox while the server fails: it keeps to its backoff whatever asks
 /// for a drain (a captured issue, a return to the foreground, a flush), and
-/// one batch the server keeps failing does not hold the batches behind it.
+/// a throttled export is not tried again at once. (That one batch the server
+/// keeps failing does not hold the batches behind it is in `OutboxTests`,
+/// on a clock.)
 final class OutboxBackoffTests: XCTestCase {
     private let logsURL = URL(string: "https://traceway.test/api/otel/v1/logs")!
     private let tracesURL = URL(string: "https://traceway.test/api/otel/v1/traces")!
@@ -27,7 +29,7 @@ final class OutboxBackoffTests: XCTestCase {
     }
 
     private func drained(_ outbox: Outbox) -> Bool {
-        completes(within: 5) { done in outbox.drain(completion: done) }
+        drains(outbox)
     }
 
     private func bodies(_ http: FakeHTTP) -> [String] {
@@ -45,24 +47,6 @@ final class OutboxBackoffTests: XCTestCase {
         for _ in 0..<5 { XCTAssertTrue(drained(outbox)) }
         XCTAssertEqual(http.requests.count, 1, "five more drains inside the backoff")
         XCTAssertEqual(outbox.pendingCount, 1)
-    }
-
-    /// A batch the server answers 503 to every time (it cannot process it)
-    /// is the first in the queue; the batches queued after it still leave.
-    func testABatchThatKeepsFailingDoesNotHoldTheBatchesBehindIt() {
-        let http = FakeHTTP { request in
-            HTTPResult(statusCode: String(decoding: request.body, as: UTF8.self) == "poison" ? 503 : 200)
-        }
-        let outbox = outbox(scratchDirectory(self), http)
-        outbox.add(kind: "logs", body: Data("poison".utf8), gzipped: false)
-        outbox.add(kind: "logs", body: Data("two".utf8), gzipped: false)
-        outbox.add(kind: "logs", body: Data("three".utf8), gzipped: false)
-        XCTAssertTrue(drained(outbox))
-        // The others go once the backoff of the failure is over (10 s).
-        XCTAssertTrue(eventually(timeout: 14) { Set(self.bodies(http)).isSuperset(of: ["two", "three"]) },
-                      "sent: \(bodies(http))")
-        XCTAssertTrue(eventually { outbox.pendingCount == 1 })
-        XCTAssertLessThanOrEqual(bodies(http).filter { $0 == "poison" }.count, 2)
     }
 
     /// 429 says "not now": the live export does not try twice more within

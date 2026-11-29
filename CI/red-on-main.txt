@@ -11,7 +11,8 @@
 # Not listed, though they are red on main too: the tests that end main's test
 # process (NonFiniteGeometryTests trap, MetricKitDeepStackTests overflow the
 # stack), those written against this branch's API (MainThreadWaitTests, the
-# clocked OutboxTests) and those that need UIKit or Darwin.
+# clocked OutboxTests, ConfigRefreshFloorTests) and those that need UIKit or
+# Darwin.
 
 # A read of 300 ms was followed by the next capture a second later.
 file HEAD Tests/TracewayTests/TimeBankOverdrawTests.swift
@@ -26,17 +27,18 @@ test StillScreenStreamTests.testAStillScreenUploadsItsFirstSegmentOnly
 test StillScreenStreamTests.testAChangeAfterAStillScreenUploadsOneSegmentThatPlaysAlone
 test StillScreenStreamTests.testATouchOnAStillScreenIsUploaded
 
-# Every drain posted a failing batch again, and one batch held the rest.
+# Every drain posted a failing batch again, and a throttled export was
+# tried three times at once. (The file waits with a helper of the test
+# support.)
+file HEAD Tests/TracewayTests/HTTPTestSupport.swift
 file HEAD Tests/TracewayTests/OutboxBackoffTests.swift
 test OutboxBackoffTests.testADrainAskedForWhileBackingOffSendsNothing
-test OutboxBackoffTests.testABatchThatKeepsFailingDoesNotHoldTheBatchesBehindIt
 test OutboxBackoffTests.testAThrottledLiveExportIsNotRetriedAtOnce
 
-# Config polls in a loop, and one 2 s after every attribute change.
+# Config polls in a loop.
 file HEAD Tests/TracewayTests/OpampPollFloorTests.swift
 test OpampPollFloorTests.testAServerThatAlwaysAsksForTheFullStateIsNotPolledInALoop
 test OpampPollFloorTests.testAConfigThatChangesInEveryAnswerIsNotPolledInALoop
-test OpampPollFloorTests.testAnAttributeThatKeepsChangingIsNotAPollEveryTwoSeconds
 
 # A small maxBufferFrames made streamed segments a fraction of a second.
 file HEAD Tests/TracewayTests/StreamSegmentLengthTests.swift

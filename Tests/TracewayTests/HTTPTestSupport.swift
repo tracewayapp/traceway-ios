@@ -86,6 +86,31 @@ func completes(within timeout: TimeInterval = 5, _ start: (@escaping () -> Void)
     return done.wait(timeout: .now() + timeout) == .success
 }
 
+/// Waits up to `timeout` for a drain of `outbox` to end. The outbox works on
+/// a utility queue, the first to wait when a CI runner is busy: a test that
+/// only waited would time out there with nothing wrong. Reading the count
+/// between waits runs on the outbox's queue at this thread's priority, so
+/// what is queued there is not kept waiting behind the runner's other work.
+func drains(_ outbox: Outbox, within timeout: TimeInterval = 5) -> Bool {
+    let done = DispatchSemaphore(value: 0)
+    outbox.drain { done.signal() }
+    let deadline = Date().addingTimeInterval(timeout)
+    repeat {
+        _ = outbox.pendingCount
+        if done.wait(timeout: .now() + 0.02) == .success { return true }
+    } while Date() < deadline
+    return false
+}
+
+/// `eventually`, for what an outbox's own timer does: the outbox's queue is
+/// kept from waiting as in `drains`.
+func eventually(_ outbox: Outbox, timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
+    eventually(timeout: timeout) {
+        _ = outbox.pendingCount
+        return condition()
+    }
+}
+
 /// The recording segments of one upload to `/api/recordings`.
 func segments(of request: FakeHTTP.Seen) -> [[String: JSON]] {
     ((try? JSON.parse(request.plain))?["segments"]?.array ?? []).compactMap { $0.object }

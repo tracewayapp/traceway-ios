@@ -25,7 +25,7 @@ final class OutboxTests: XCTestCase {
     private func queued(_ dir: URL) -> [String] { fileNames(dir).filter { $0.hasSuffix(".pb") } }
 
     private func drained(_ outbox: Outbox, within timeout: TimeInterval = 5) -> Bool {
-        completes(within: timeout) { done in outbox.drain(completion: done) }
+        drains(outbox, within: timeout)
     }
 
     private func bodies(_ requests: [FakeHTTP.Seen]) -> [String] {
@@ -61,13 +61,18 @@ final class OutboxTests: XCTestCase {
         let dir = scratchDirectory(self)
         let http = FakeHTTP()
         let outbox = outbox(dir, http)
+        XCTAssertNil(outbox.scheduledDrainDelayMs)
         outbox.add(kind: "traces", body: Data("GET /x".utf8), gzipped: false)
-        // Not at once: the first drain waits 5 s.
-        Thread.sleep(forTimeInterval: 1)
+        // Not at once: the outbox's timer drains in 5 s. (What the timer
+        // was set to, not a wait for it: on a busy CI runner a utility
+        // queue's timer comes seconds late.)
+        XCTAssertEqual(outbox.scheduledDrainDelayMs, 5000)
         XCTAssertTrue(http.requests.isEmpty)
-        XCTAssertTrue(eventually(timeout: 8) { http.requests.count == 1 })
+        // The drain itself, as the timer makes it.
+        XCTAssertTrue(drained(outbox))
+        XCTAssertEqual(http.requests.count, 1)
         XCTAssertEqual(http.requests.first?.url, tracesURL)
-        XCTAssertTrue(eventually { outbox.pendingCount == 0 })
+        XCTAssertEqual(outbox.pendingCount, 0)
     }
 
     func testATransientFailureKeepsTheBatchAndStopsTheDrain() {
@@ -94,6 +99,40 @@ final class OutboxTests: XCTestCase {
         XCTAssertTrue(drained(outbox))
         XCTAssertEqual(bodies(Array(http.requests.dropFirst())), ["two", "one"])
         XCTAssertEqual(outbox.pendingCount, 0)
+    }
+
+    /// A batch the server answers 503 to every time (it cannot process it)
+    /// is the first in the queue; the batches queued after it still leave,
+    /// once the backoff of its failure is over.
+    func testABatchThatKeepsFailingDoesNotHoldTheBatchesBehindIt() {
+        let http = FakeHTTP { request in
+            HTTPResult(statusCode: String(decoding: request.body, as: UTF8.self) == "poison" ? 503 : 200)
+        }
+        let clock = ManualClock()
+        let outbox = outbox(scratchDirectory(self), http, clock: clock)
+        outbox.add(kind: "logs", body: Data("poison".utf8), gzipped: false)
+        outbox.add(kind: "logs", body: Data("two".utf8), gzipped: false)
+        outbox.add(kind: "logs", body: Data("three".utf8), gzipped: false)
+        XCTAssertTrue(drained(outbox))
+        // The failure may be the server's: the drain stops and backs off.
+        XCTAssertEqual(bodies(http.requests), ["poison"])
+        clock.advance(9000)
+        XCTAssertTrue(drained(outbox))
+        XCTAssertEqual(bodies(http.requests), ["poison"], "9 s into a backoff of 10")
+        clock.advance(1000)
+        XCTAssertTrue(drained(outbox))
+        // The batches that have not failed go first, then the one that did.
+        XCTAssertEqual(bodies(http.requests), ["poison", "two", "three", "poison"])
+        XCTAssertEqual(outbox.pendingCount, 1)
+        // It waits for its own backoff, twice as long now, while new
+        // batches leave at once when the server's backoff is over.
+        clock.advance(10_000)
+        outbox.add(kind: "logs", body: Data("four".utf8), gzipped: false)
+        XCTAssertTrue(drained(outbox))
+        XCTAssertEqual(bodies(http.requests), ["poison", "two", "three", "poison", "four"])
+        clock.advance(10_000)
+        XCTAssertTrue(drained(outbox))
+        XCTAssertEqual(bodies(http.requests).filter { $0 == "poison" }.count, 3)
     }
 
     func testARejectedBatchIsDeleted() {
@@ -214,7 +253,14 @@ final class OutboxTests: XCTestCase {
         outbox.drain { done.signal() }
         XCTAssertEqual(done.wait(timeout: .now() + 0.05), .timedOut)
         release.signal()
-        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        var ended = false
+        let deadline = Date().addingTimeInterval(5)
+        repeat {
+            // (As in `drains`: the outbox's queue is not left waiting.)
+            _ = outbox.pendingCount
+            ended = done.wait(timeout: .now() + 0.02) == .success
+        } while !ended && Date() < deadline
+        XCTAssertTrue(ended)
         XCTAssertEqual(outbox.pendingCount, 0)
     }
 

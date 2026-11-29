@@ -48,20 +48,6 @@ jobs:
             -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
             -resultBundlePath sim-results.xcresult
 
-      # The network span tests once more, in a process that installs the
-      # URLSession instrumentation with its own class scan (the SDK installs
-      # it without): the two runs show what the scan would add.
-      - name: Network spans with the instrumentation's class scan
-        if: success() || failure()
-        env:
-          TEST_RUNNER_TRACEWAY_URLSESSION_CLASS_SCAN: "1"
-        run: |
-          xcodebuild test-without-building \
-            -project TracewayCI.xcodeproj \
-            -scheme TracewayCI \
-            -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
-            -only-testing:TracewayExampleTests/NetworkSpanTests
-
       - uses: actions/upload-artifact@v4
         if: always()
         with:

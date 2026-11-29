@@ -45,6 +45,7 @@ final class Outbox {
     private var claimed = false
     private var timer: DispatchWorkItem?
     private var timerAtMs: Int64 = 0
+    private var timerDelayMs = 0
     private var draining = false
     private var drainWaiters: [() -> Void] = []
     /// Failures in a row, of any batch: the server's backoff.
@@ -154,6 +155,12 @@ final class Outbox {
         queue.sync { files().count }
     }
 
+    /// In how many milliseconds the drain waiting on the outbox's timer was
+    /// asked for when it was scheduled; nil when none waits (tests).
+    var scheduledDrainDelayMs: Int? {
+        queue.sync { timer == nil ? nil : timerDelayMs }
+    }
+
     func schedule(afterMs: Int) {
         queue.async { self.scheduleLocked(afterMs: afterMs) }
     }
@@ -210,6 +217,7 @@ final class Outbox {
         }
         timer = work
         timerAtMs = at
+        timerDelayMs = max(0, delay)
         queue.asyncAfter(deadline: .now() + .milliseconds(max(0, delay)), execute: work)
     }
 

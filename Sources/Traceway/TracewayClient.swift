@@ -2308,6 +2308,16 @@ public final class TracewayClient: @unchecked Sendable {
     static let refreshesPerWindow = 2
     static let refreshWindowMs: Int64 = 60_000
 
+    /// How long a change waits for its poll at `nowMs`, given when the
+    /// polls of the last `refreshWindowMs` were made (oldest first): 2 s,
+    /// or until the oldest of `refreshesPerWindow` of them is a window old.
+    static func refreshDelayMs(nowMs: Int64, recent: [Int64]) -> Int64 {
+        let inWindow = recent.filter { nowMs - $0 < refreshWindowMs }
+        guard inWindow.count >= refreshesPerWindow else { return 2000 }
+        let oldest = inWindow[inWindow.count - refreshesPerWindow]
+        return max(2000, Int64.saturatingSum(oldest, refreshWindowMs) - nowMs)
+    }
+
     /// A targeting attribute or the session changed: let the server
     /// re-evaluate its rules soon (2 s later), without a poll per change,
     /// and at most `refreshesPerWindow` times a minute: an attribute that
@@ -2316,10 +2326,7 @@ public final class TracewayClient: @unchecked Sendable {
         guard opamp != nil, refreshTimer == nil else { return }
         let now = AppVitals.monotonicMs()
         refreshTimes.removeAll { now - $0 >= TracewayClient.refreshWindowMs }
-        var delayMs: Int64 = 2000
-        if refreshTimes.count >= TracewayClient.refreshesPerWindow, let oldest = refreshTimes.first {
-            delayMs = max(delayMs, oldest + TracewayClient.refreshWindowMs - now)
-        }
+        let delayMs = TracewayClient.refreshDelayMs(nowMs: now, recent: refreshTimes)
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.refreshTimer = nil

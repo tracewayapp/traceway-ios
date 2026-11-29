@@ -89,12 +89,6 @@ jobs:
       - name: swift test (host = macOS)
         run: swift test
 
-      # The network span tests once more, in a process that installs the
-      # URLSession instrumentation with its own class scan (the SDK installs
-      # it without): the two runs show what the scan would add.
-      - name: Network spans with the instrumentation's class scan
-        run: TRACEWAY_URLSESSION_CLASS_SCAN=1 swift test --filter NetworkSpanTests
-
       - name: Compile for iOS device + simulator
         run: |
           xcodebuild build -scheme Traceway -destination 'generic/platform=iOS'
