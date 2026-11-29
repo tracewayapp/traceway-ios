@@ -152,16 +152,21 @@ enum BinaryImages {
         }
     }
 
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
+    /// (Not `String(format:)`: sixteen calls for each of the 700 images of
+    /// a process were most of the scan, which runs on the thread that
+    /// starts the SDK.)
     private static func uuidHex(_ tuple: uuid_t) -> String {
         var bytes = tuple
         return withUnsafeBytes(of: &bytes) { raw in
-            let buf = raw.bindMemory(to: UInt8.self)
-            var s = ""
-            s.reserveCapacity(32)
-            for b in buf {
-                s += String(format: "%02x", b)
+            var digits: [UInt8] = []
+            digits.reserveCapacity(32)
+            for byte in raw {
+                digits.append(hexDigits[Int(byte >> 4)])
+                digits.append(hexDigits[Int(byte & 0x0f)])
             }
-            return s
+            return String(decoding: digits, as: UTF8.self)
         }
     }
     #endif

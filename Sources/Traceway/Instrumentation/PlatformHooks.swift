@@ -596,7 +596,7 @@ enum NetworkInstrumentation {
         defer { lock.unlock() }
         guard instrumentation == nil else { return }
         let tracer = CurrentClientTracer { TracewayClient.shared?.tracer }
-        let configuration = URLSessionInstrumentationConfiguration(
+        var configuration = URLSessionInstrumentationConfiguration(
             shouldInstrument: { request in
                 guard let client = TracewayClient.shared, client.options.captureNetwork,
                       let url = request.url?.absoluteString
@@ -623,6 +623,16 @@ enum NetworkInstrumentation {
             tracer: tracer,
             semanticConvention: .stable
         )
+        // Without a list the instrumentation looks through every class of
+        // the process for URLSession delegates when it is installed, on the
+        // thread that calls `initialize`: the runtime realizes every class
+        // for it (56,000 in the test app, 1.1 to 1.4 s of the main thread
+        // on a CI Simulator), and that was most of what `initialize` took.
+        // With an empty list it looks through none. A session's delegate
+        // class is instrumented when the first task of the session resumes,
+        // which the instrumentation does by itself; requests with a
+        // completion handler and `async` requests need no delegate.
+        configuration.delegateClassesToInstrument = []
         instrumentation = URLSessionInstrumentation(configuration: configuration)
     }
 }

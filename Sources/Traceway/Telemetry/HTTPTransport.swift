@@ -48,18 +48,25 @@ protocol HTTPTransport: AnyObject {
 /// The URLSession the SDK sends with. Ephemeral and without a cache, so
 /// request bodies are not kept in memory or on disk by the system, and
 /// marked so the SDK's network instrumentation leaves these requests out.
+/// The session is made at the first request (on the SDK's queue), not when
+/// the SDK starts on the app's main thread.
 final class URLSessionTransport: HTTPTransport {
     static let shared = URLSessionTransport()
 
-    let session: URLSession
+    private let lock = NSLock()
+    private var made: URLSession?
 
-    init() {
+    var session: URLSession {
+        lock.lock(); defer { lock.unlock() }
+        if let made = made { return made }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 30
-        session = URLSession(configuration: configuration)
+        let session = URLSession(configuration: configuration)
+        made = session
+        return session
     }
 
     func post(
