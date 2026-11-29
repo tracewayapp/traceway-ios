@@ -341,12 +341,17 @@ final class WireframeRecorder: ReplaySource {
         }
     }
 
+    /// A frame in the window is a change of the screen or, without a
+    /// screen, the app leaving: a replay has to show that it left, also
+    /// when the screen it left was at rest.
     func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard sinceMs < untilMs else { return false }
-        return frames.contains { $0.screen != nil && $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
+        return frames.contains { $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
             || pointers.contains { $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
     }
+
+    func appLeft() { pushBlank() }
 
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload? {
         lock.lock()

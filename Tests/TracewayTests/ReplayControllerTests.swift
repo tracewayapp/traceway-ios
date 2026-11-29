@@ -20,10 +20,15 @@ final class ClipSource: ReplaySource {
     private var _clears = 0
     private var _captures: [Capture] = []
     private var _gate: DispatchSemaphore?
+    private var _order: [String] = []
 
     var isRunning: Bool { locked { running } }
     var clears: Int { locked { _clears } }
     var captures: [Capture] { locked { _captures } }
+    /// "left" for each `appLeft`, "clip" for each clip asked for, in order.
+    var order: [String] { locked { _order } }
+
+    func appLeft() { locked { _order.append("left") } }
     var gate: DispatchSemaphore? {
         get { locked { _gate } }
         set { locked { _gate = newValue } }
@@ -46,6 +51,7 @@ final class ClipSource: ReplaySource {
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload? {
         let gate: DispatchSemaphore? = locked {
             _captures.append(Capture(clipId: clipId, since: sinceMs, until: untilMs))
+            _order.append("clip")
             return _gate
         }
         gate?.wait()
@@ -441,6 +447,8 @@ final class ReplayControllerTests: XCTestCase {
         XCTAssertTrue(drain(c))
         XCTAssertEqual(source.captures.map { [$0.since, $0.until] }, [[started, started + 2500]])
         XCTAssertEqual(uploaded().map { $0["sessionId"] }, ["s1"])
+        // The recorder hears that the app left before the segment is cut, so the segment ends with the app away.
+        XCTAssertEqual(source.order, ["left", "clip"])
         // A new session streams from its own start.
         clock.advance(1000)
         onQueue {

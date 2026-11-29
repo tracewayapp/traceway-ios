@@ -473,9 +473,9 @@ ends. Records sent while a capture from the dashboard runs carry its id
 While a capture streams replay, the recording leaves as consecutive segments
 of 5 to 10 seconds that each start with a full snapshot. A window in which
 nothing was recorded (the screen at rest and untouched) uploads nothing: a
-still screen costs its first segment and then no data until it changes or is
-touched, and the segment after the pause starts with a full snapshot again,
-so it plays alone. An exception during a streaming capture still gets a clip
+still screen costs its first segment and then no data until it changes, is
+touched or the app goes to the background (the replay shows it away), and the
+segment after the pause starts with a full snapshot again, so it plays alone. An exception during a streaming capture still gets a clip
 of its own.
 
 ### Recording triggers

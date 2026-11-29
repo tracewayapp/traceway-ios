@@ -270,8 +270,11 @@ final class ReplayController {
     }
 
     /// The app went to the background and may be killed there: a streaming
-    /// session uploads what it has.
-    func onPaused() { cutSegment() }
+    /// session uploads what it has, ending with the app away.
+    func onPaused() {
+        source?.appLeft()
+        cutSegment()
+    }
 
     /// Runs `completion` on the client's queue once the clips asked for so
     /// far are assembled and counted against the budget, without waiting
