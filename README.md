@@ -770,10 +770,9 @@ TracewayReplay.stop()
 - **Nothing is recorded until `apply`** names a mode: `off`, `buffer` (the
   last frames stay on the device until `flush`) or `stream` (a segment every
   5 to 10 seconds, whatever `maxBufferFrames` is). `images` is `off`, `wifi`
-  or `always`. An unknown
-  mode or image policy is the strictest, `off`. `maxAgeMs` bounds every
-  clip's lookback. A session that is not sampled, and the time without a
-  session, never stream.
+  or `always`. An unknown mode or image policy is the strictest, `off`.
+  `maxAgeMs` bounds every clip's lookback. A session that is not sampled,
+  and the time without a session, never stream.
 - **Sessions**: `setSession` with another id uploads the last segment of a
   streaming session and starts the segment indexes of the new one at 0. The
   same id continues where its indexes stopped, also after the app restarted:

@@ -671,5 +671,34 @@ enum NetworkInstrumentation {
         defer { lock.unlock() }
         return instrumentation?.startedRequestSpans.count ?? 0
     }
+
+    /// The requests the instrumentation holds: one for each task that
+    /// resumed, until a delegate of its session is told the task is over
+    /// (tests). They are private to the instrumentation, so they are read
+    /// with a mirror, on the queue it changes them on; nil when a version
+    /// of it keeps them elsewhere.
+    static var keptRequests: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let instrumentation = instrumentation else { return 0 }
+        // Stored properties are read one by one, as asked for. Its queue is
+        // looked for from the last one back, so the requests themselves are
+        // not read before the queue is held.
+        let fields = Mirror(reflecting: instrumentation).children
+        var queue: DispatchQueue?
+        var offset = fields.count - 1
+        while offset >= 0, queue == nil {
+            let field = fields[fields.index(fields.startIndex, offsetBy: offset)]
+            if field.label == "queue" { queue = field.value as? DispatchQueue }
+            offset -= 1
+        }
+        guard let held = queue else { return nil }
+        return held.sync {
+            for field in Mirror(reflecting: instrumentation).children where field.label == "requestMap" {
+                return Mirror(reflecting: field.value).children.count
+            }
+            return nil
+        }
+    }
 }
 #endif

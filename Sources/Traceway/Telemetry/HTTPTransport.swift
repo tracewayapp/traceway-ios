@@ -55,6 +55,12 @@ final class URLSessionTransport: HTTPTransport {
 
     private let lock = NSLock()
     private var made: URLSession?
+    /// Tests: the protocol classes that answer in place of the network.
+    private let protocolClasses: [AnyClass]?
+
+    init(protocolClasses: [AnyClass]? = nil) {
+        self.protocolClasses = protocolClasses
+    }
 
     var session: URLSession {
         lock.lock(); defer { lock.unlock() }
@@ -64,6 +70,7 @@ final class URLSessionTransport: HTTPTransport {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 30
+        if let protocolClasses = protocolClasses { configuration.protocolClasses = protocolClasses }
         let session = URLSession(configuration: configuration)
         made = session
         return session
