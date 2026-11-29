@@ -715,6 +715,66 @@ readable from the view hierarchy, so SwiftUI masks with `.tracewayMask(_:)`.
 `tracewayPrivacyMask` (the property and the modifier) still works and is
 deprecated.
 
+### Replay on its own
+
+`TracewayReplay` is the session replay without the rest of the SDK, for an
+SDK that brings its own telemetry: the React Native SDK
+(`@tracewayapp/react-native`) sends its logs and spans from JavaScript and
+takes its replay from here, with this package as its dependency. It runs the wireframe recorder and uploads its
+clips to `<baseUrl>/api/recordings`, and starts nothing else: no
+OpenTelemetry, no remote config, no sessions, no crash, log or network
+capture. The caller names the session, the replay mode and the moment to
+upload.
+
+```swift
+TracewayReplay.start(options: TracewayReplayOptions(token: "YOUR_TOKEN"))    // false: not started
+TracewayReplay.setSession("0b6f…")              // nil: the session ended
+TracewayReplay.apply(mode: "buffer", maxAgeMs: 600_000, sessionSampled: true,
+                     maskAllInputs: true, images: "wifi")
+TracewayReplay.setScreenName("/checkout")
+TracewayReplay.flush(lookbackMs: 30_000, exceptionId: "3d6f…") { made in }   // false: no clip
+TracewayReplay.stats { counters in }            // traceway.collection.*, traceway.replay.*
+TracewayReplay.drain(timeout: 5) { sent in }    // true: nothing left to send
+TracewayReplay.onTap = { tap in }               // main thread: x, y, selector, tag, id, text, label
+TracewayReplay.deviceAttributes()               // os.name, device.model, screen.resolution, …
+TracewayReplay.stop()
+```
+
+- **Options**: `token`, `baseUrl` (Traceway Cloud when nil or blank,
+  normalized like `Traceway.initialize`'s), `fps` (5), `maxBufferFrames`
+  (150), `debug`, `persistToDisk` (true).
+- **Nothing is recorded until `apply`** names a mode: `off`, `buffer` (the
+  last frames stay on the device until `flush`) or `stream` (a segment every
+  10 seconds at most). `images` is `off`, `wifi` or `always`. An unknown
+  mode or image policy is the strictest, `off`. `maxAgeMs` bounds every
+  clip's lookback. A session that is not sampled, and the time without a
+  session, never stream.
+- **Sessions**: `setSession` with another id uploads the last segment of a
+  streaming session and starts the segment indexes of the new one at 0. The
+  same id continues where its indexes stopped, also after the app restarted:
+  the counter of the last session and its replay budget (50 MiB, 10,000
+  events, 4 MiB of pictures) are kept in
+  `Application Support/traceway_replay/<key of token and server>`.
+- **Any call, any time**: before `start`, after `stop`, twice, from any
+  thread and with any arguments, a call does nothing it should not;
+  completions run once, on a background queue.
+- **In the background** a streaming session uploads what it has under a
+  background task; `stop` uploads the last segment of a streaming session
+  before it stops (one attempt). Uploads wait in memory only: a clip that
+  was not sent when the process ends is lost.
+- **Not together with `screenCapture`**: one recorder holds the screen per
+  process, the one that started first. `start` returns false while a
+  `Traceway.initialize` client with `screenCapture` runs, and such a client
+  started while `TracewayReplay` runs records no screen (the log says so
+  once). A client without `screenCapture` and `TracewayReplay` run side by
+  side.
+
+The React Native package depends on this Swift package (its pod declares
+it with React Native's `spm_dependency`) and calls nothing but
+`TracewayReplay`; `TracewayReplay.sdkVersion` is the version it reports. In
+the wireframe, React Native's views are read as what they show: see
+[Docs/Wireframe.md](Docs/Wireframe.md#react-native).
+
 ## Network requests
 
 Every URLSession request is recorded as a client span by the official

@@ -95,6 +95,7 @@ final class CrashSafetyTests: XCTestCase {
         // The only `as!` left: CF types checked with CFGetTypeID first.
         XCTAssertEqual(bridging, [
             "Wireframe/WireframeCapture.swift": 2,
+            "Wireframe/WireframeReactNativeCapture.swift": 1,
             "Wireframe/WireframeSwiftUICapture.swift": 1,
         ])
     }

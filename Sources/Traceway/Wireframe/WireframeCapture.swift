@@ -123,6 +123,9 @@ final class WireframeCapture {
     private var blurRects: [WireframeRect] = []
     var hostTexts: [[SwiftUIText]] = []
     var textCache: [ObjectIdentifier: CachedTexts] = [:]
+    /// The borders React Native drew as images, by the layer holding them:
+    /// an image is read once.
+    var reactContours: [ObjectIdentifier: (image: AnyObject, contour: ReactNativeContour?)] = [:]
     private(set) var nowMs: Int64 = 0
     /// How deep the walk is: views and layers below this many levels are
     /// left out, so a very deep tree cannot overflow the main thread's stack.
@@ -317,6 +320,9 @@ final class WireframeCapture {
         /// corner configurations round a view by its ancestor's radius,
         /// which a clipping fill of the same size takes.
         var shapeRadius: (box: WireframeRect, radius: Double)?
+        /// Inside a React Native `<Text>` whose string was read: the child
+        /// it draws that string into is left out.
+        var reactTextRead = false
 
         /// The scope of what is inside a placed layer.
         func entering(_ p: Placed, _ model: CALayer) -> Scope {
@@ -406,7 +412,7 @@ final class WireframeCapture {
         wireframeGeometry(origin: s.origin, transform: p.node, width: p.width, height: p.height)
     }
 
-    private func visit(_ view: UIView, _ scope: Scope, _ out: inout [VNode]) {
+    func visit(_ view: UIView, _ scope: Scope, _ out: inout [VNode]) {
         guard budget > 0, depth < WireframeCapture.maxDepth else { return }
         depth += 1
         defer { depth -= 1 }
@@ -433,6 +439,7 @@ final class WireframeCapture {
         // shows what that layer draws.
         if info.kind == .plain, case .native = ClassInfo.of(view.layer).kind { info = ClassInfo.of(view.layer) }
         if info.kind == .skip { return }
+        if info.react == .paragraphDrawing, scope.reactTextRead { return }
         if info.kind == .glassShape {
             out.append(glass(id(view), layer, p, scope, dark: view.traitCollection.userInterfaceStyle == .dark))
             return
@@ -481,6 +488,9 @@ final class WireframeCapture {
             break
         }
 
+        if info.react == .paragraph, reactParagraph(view, layer, p, s, info, &out) {
+            return
+        }
         if let label = view as? UILabel {
             text(label, layer, p, s, &out)
         } else if let textField = view as? UITextField {
@@ -529,7 +539,10 @@ final class WireframeCapture {
         if clips && p.box.isEmpty { return }
         var paint = box(layer, p, clips: clips)
         if paint.radius.isEmpty, paint.paints || clips {
-            if let configured = configuredRadius(view, p), configured > 0 {
+            if info.react != .none, let corners = WireframeCapture.reactCorners(ofMask: view.layer.mask) {
+                // React Native clips corners that differ with a mask path.
+                paint.radius = corners.css
+            } else if let configured = configuredRadius(view, p), configured > 0 {
                 paint.radius = WireframeCSS.radius(configured)
             } else if clips, let shape = s.shapeRadius, shape.box.isClose(to: p.box) {
                 paint.radius = WireframeCSS.radius(shape.radius)
@@ -636,14 +649,34 @@ final class WireframeCapture {
 
     private func visitOwnSublayers(of view: UIView, _ s: Scope, _ out: inout [VNode]) {
         guard let sublayers = view.layer.sublayers else { return }
+        let react = ClassInfo.of(view).react != .none
         for sublayer in WireframeCapture.paintOrder(sublayers) {
             guard budget > 0 else { return }
             if let subview = sublayer.delegate as? UIView {
                 if subview.superview === view { visit(subview, s, &out) }
+            } else if react, visitReactLayer(sublayer, of: view, s, &out) {
+                continue
             } else {
                 visitLayer(sublayer, s, &out)
             }
         }
+    }
+
+    /// A layer React Native added to one of its views for what the view's
+    /// own layer cannot paint (a border behind the content, corners that
+    /// differ, a box shadow, a brightness filter). False for any other
+    /// layer, which is walked as usual.
+    private func visitReactLayer(_ model: CALayer, of view: UIView, _ scope: Scope, _ out: inout [VNode]) -> Bool {
+        guard let kind = WireframeCapture.reactLayerKind(model) else { return false }
+        let key = ObjectIdentifier(model)
+        if visited.contains(key) { return true }
+        visited.insert(key)
+        budget -= 1
+        let layer = model.presentation() ?? model
+        if layer.isHidden || layer.opacity < 0.01 { return true }
+        guard let p = place(layer, scope) else { return true }
+        if let node = reactLayerNode(kind, model, layer, p, scope, in: view) { out.append(node) }
+        return true
     }
 
     private static let cornerConfigurationSelector = NSSelectorFromString("cornerConfiguration")
@@ -970,7 +1003,7 @@ final class WireframeCapture {
         return descriptor.symbolicTraits.contains(.traitBold) ? 700 : 400
     }
 
-    private static func fontCss(_ font: UIFont, color: WireframeColor?) -> String {
+    static func fontCss(_ font: UIFont, color: WireframeColor?) -> String {
         var css = "font-size:\(WireframeCSS.px(Double(font.pointSize)));"
         if let color = color { css += "color:\(WireframeCSS.color(color));" }
         let weight = cssWeight(font)
@@ -982,7 +1015,7 @@ final class WireframeCapture {
     }
 
     /// `left`, `center`, `right` or `justify`.
-    private static func align(_ alignment: NSTextAlignment, rtl: Bool) -> String {
+    static func align(_ alignment: NSTextAlignment, rtl: Bool) -> String {
         switch alignment {
         case .center: return "center"
         case .right: return "right"
@@ -994,7 +1027,7 @@ final class WireframeCapture {
 
     /// Where a one-line flex text sits for `align`. Right to left, the flex
     /// line starts at the right edge, so right is its start and left its end.
-    private static func justify(_ align: String, rtl: Bool) -> String {
+    static func justify(_ align: String, rtl: Bool) -> String {
         switch align {
         case "center": return "justify-content:center;"
         case "right": return rtl ? "" : "justify-content:flex-end;"
@@ -1099,7 +1132,7 @@ final class WireframeCapture {
 
     /// The runs of `attributed`; nil when the text is all in the font and
     /// color around it.
-    private func runs(
+    func runs(
         _ attributed: NSAttributedString?, font: UIFont, color: WireframeColor?,
         traits: UITraitCollection, owner: AnyObject, masked: Bool
     ) -> Runs? {
@@ -1279,6 +1312,7 @@ final class WireframeCapture {
                 children.append(element(id(view, 1), textStyle, text, cls: "t"))
             }
         }
+        if ClassInfo.of(view).react == .textView { reactPlaceholder(view, p, s, &children) }
         out.append(element(id(view), style, children))
     }
 
@@ -1725,6 +1759,8 @@ struct ClassInfo: Equatable {
     var isGlassGroup = false
     /// iOS 26's lens over a selection.
     var isLens = false
+    /// What the class is to React Native's renderer.
+    var react: ReactNativeRole = .none
 
     private static var cache: [ObjectIdentifier: ClassInfo] = [:]
 
@@ -1755,6 +1791,7 @@ struct ClassInfo: Equatable {
         }
         info.isGlassGroup = has("GlassGroupView")
         info.isLens = has("LiquidLens")
+        info.react = ReactNativeRole.of(classNames: names)
         if has("_UIScrollViewScrollIndicator") || has("UIScrollViewScrollIndicator") {
             info.kind = .skip
         } else if has("WKWebView") || has("UIWebView") || has("SFSafariView") {
@@ -1772,7 +1809,7 @@ struct ClassInfo: Equatable {
             info.kind = .native("Document")
         } else if has("_UIRemoteView") {
             info.kind = .native("Native view")
-        } else if has("HostingView") {
+        } else if ReactNativeRole.isSwiftUIHost(classNames: names) {
             info.kind = .swiftUIHost
         } else if has("SDFElement") {
             info.kind = .glassShape
