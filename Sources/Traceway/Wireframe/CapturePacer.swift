@@ -33,7 +33,9 @@ import Foundation
 ///   text, the final scroll position and the new screen even at a low rate.
 ///
 /// Times are milliseconds on one clock, passed in, so the rules can be
-/// tested on a fake one. Thread-safe.
+/// tested on a fake one. The recorder's is the wall clock, which can be set
+/// back: a tick earlier than the last capture start captures as if none had
+/// been. Thread-safe.
 final class CapturePacer {
     static let minIntervalMs: Int64 = 200
     static let maxIntervalMs: Int64 = 1000
@@ -122,7 +124,12 @@ final class CapturePacer {
             dropped += 1
             return .busy
         }
-        if let typed = lastKeystroke, nowMs - typed >= CapturePacer.typingPauseMs {
+        // The wall clock was set back (by the user, or a time sync): the
+        // last capture and the last keystroke are, by the clock, still to
+        // come, and a wait counted from them would last until the clock
+        // has caught up. They count as long ago.
+        if let last = lastStart, nowMs < last { lastStart = nil }
+        if let typed = lastKeystroke, nowMs < typed || nowMs - typed >= CapturePacer.typingPauseMs {
             lastKeystroke = nil
             settlePending = true
         }

@@ -62,6 +62,10 @@ final class WireframeRecorder: ReplaySource {
 
     static let maxPointers = 4000
     static let moveIntervalMs: Int64 = 50
+    /// A frame or touch this much older than the last one kept was not read
+    /// before it (that is a matter of milliseconds, of a capture queue that
+    /// was behind): the wall clock was set back in between.
+    static let clockStepMs: Int64 = 10_000
 
     /// The screen on top, shown as the replay's address. Called on the main
     /// thread at every capture.
@@ -249,9 +253,14 @@ final class WireframeRecorder: ReplaySource {
 
     private func pushLocked(_ frame: WireframeFrame) -> Bool {
         // A frame read before the last one kept (a blank pushed when the app
-        // left the foreground), or while in the background, is stale.
+        // left the foreground), or while in the background, is stale. One
+        // that is older by more than `clockStepMs` was not read before it:
+        // the wall clock was set back.
         if paused { return false }
-        if let last = frames.last, frame.timestampMs < last.timestampMs { return false }
+        if let last = frames.last, frame.timestampMs < last.timestampMs {
+            guard last.timestampMs - frame.timestampMs > WireframeRecorder.clockStepMs else { return false }
+            dropStampedAfter(frame.timestampMs)
+        }
         if let last = frames.last, last.screen === frame.screen,
            last.width == frame.width, last.height == frame.height {
             return false
@@ -259,6 +268,16 @@ final class WireframeRecorder: ReplaySource {
         frames.append(frame)
         if frames.count > maxFrames { frames.removeFirst(frames.count - maxFrames) }
         return true
+    }
+
+    /// The wall clock was set back to `ms`: what is held from later is, by
+    /// the clock, still to come. It goes, or nothing read from now on would
+    /// be kept, and no clip cut, until the clock has caught up. Called with
+    /// the lock held.
+    private func dropStampedAfter(_ ms: Int64) {
+        frames.removeAll { $0.timestampMs > ms }
+        pointers.removeAll { $0.timestampMs > ms }
+        lastMoveMs.removeAll()
     }
 
     var captureStats: CapturePacer.Stats? { pacer.stats }
@@ -295,7 +314,9 @@ final class WireframeRecorder: ReplaySource {
     func pointerMove(pointer: Int, x: Double, y: Double, touch: Bool) {
         let ms = now()
         lock.lock()
-        if let last = lastMoveMs[pointer], ms - last < WireframeRecorder.moveIntervalMs {
+        // (`ms >= last`: not against a move the clock, set back, has yet
+        // to reach.)
+        if let last = lastMoveMs[pointer], ms >= last, ms - last < WireframeRecorder.moveIntervalMs {
             lock.unlock()
             return
         }
@@ -322,6 +343,9 @@ final class WireframeRecorder: ReplaySource {
     private func add(_ pointer: WireframePointer) {
         lock.lock(); defer { lock.unlock() }
         guard running, !paused else { return }
+        if let last = pointers.last, last.timestampMs - pointer.timestampMs > WireframeRecorder.clockStepMs {
+            dropStampedAfter(pointer.timestampMs)
+        }
         pointers.append(pointer)
         if pointers.count > WireframeRecorder.maxPointers {
             pointers.removeFirst(pointers.count - WireframeRecorder.maxPointers)

@@ -158,7 +158,10 @@ final class ReplayController {
         let session = sessionId()
         if session == nil, !hasException { return false }
         var from = since
-        if session != nil, let cursor = sessionCursor, cursor > from { from = cursor }
+        // (A cursor later than now: the wall clock was set back since. The
+        // window is the lookback then, not empty until the clock has caught
+        // up.)
+        if session != nil, let cursor = sessionCursor, cursor > from, cursor <= until { from = cursor }
         var clipped = false
         if hasException, from != since {
             // Part of the window already went up with the session: the

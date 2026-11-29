@@ -413,6 +413,12 @@ this release.
 - **The main thread's time bank carries an overdraw**: a walk that takes
   longer than 100 ms is paid back before the next one (a 300 ms walk is
   followed by none for three seconds).
+- **The clock set back**: when the device's clock is set back while the app
+  runs (by the user, or a time sync), the replay goes on from the new time:
+  captures keep their pace, frames and touches are kept, and a capture's clip
+  is cut. All of it waited until the clock had caught up with where it was,
+  ten minutes for a clock set back by ten. (A step of less than ten seconds
+  still costs the frames read until it has passed.)
 - **Crash safety**: coordinates and sizes that are not finite (a view under a
   transform that cannot be inverted) no longer trap; a MetricKit crash with a
   stack of hundreds of frames is read without recursion (it overflowed the
