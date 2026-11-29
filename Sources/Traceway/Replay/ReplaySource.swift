@@ -41,6 +41,12 @@ protocol ReplaySource: AnyObject {
     /// `untilMs`.
     func hasFrames(sinceMs: Int64?, untilMs: Int64?) -> Bool
 
+    /// Whether anything was recorded at or after `sinceMs` and before
+    /// `untilMs`: a frame that showed a change, or a touch. False for a
+    /// screen at rest, whose only frame is the one carried over from
+    /// before; a streamed segment of it would repeat what was uploaded.
+    func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool
+
     /// Makes one clip of what was on screen at or after `sinceMs` and before
     /// `untilMs` (now when nil). The frames are chosen when this is called.
     /// Nil when nothing was on screen then, or when the window is empty or
@@ -63,6 +69,7 @@ protocol ReplaySource: AnyObject {
 }
 
 extension ReplaySource {
+    func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool { hasFrames(sinceMs: sinceMs, untilMs: untilMs) }
     func rasterCuts(sinceMs: Int64, untilMs: Int64) -> [Int64] { [] }
     var captureStats: CapturePacer.Stats? { nil }
     func resetCaptureStats() {}

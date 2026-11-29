@@ -341,6 +341,13 @@ final class WireframeRecorder: ReplaySource {
         }
     }
 
+    func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard sinceMs < untilMs else { return false }
+        return frames.contains { $0.screen != nil && $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
+            || pointers.contains { $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
+    }
+
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload? {
         lock.lock()
         let frames = self.frames
@@ -385,8 +392,8 @@ final class WireframeRecorder: ReplaySource {
                 "type": 4,
                 "data": [
                     "href": .string(frame.href ?? "/"),
-                    "width": JSON(Int(frame.width.rounded())),
-                    "height": JSON(Int(frame.height.rounded())),
+                    "width": JSON(Int(saturating: frame.width.rounded())),
+                    "height": JSON(Int(saturating: frame.height.rounded())),
                 ],
                 "timestamp": JSON(ms),
             ])
@@ -520,7 +527,9 @@ final class WireframeRecorder: ReplaySource {
     }
 
     static func events(of p: WireframePointer) -> [JSON] {
-        let x = JSON(Int(p.x.rounded())), y = JSON(Int(p.y.rounded()))
+        // A point UIKit converted through a transform that cannot be inverted
+        // is NaN or infinite.
+        let x = JSON(Int(saturating: p.x.rounded())), y = JSON(Int(saturating: p.y.rounded()))
         let ms = JSON(p.timestampMs)
         func interaction(_ type: Int) -> JSON {
             [

@@ -7,10 +7,14 @@ import Foundation
 /// - `buffer` keeps the last frames in the recorder's ring and uploads a
 ///   clip only when a trigger or capture flushes it.
 /// - `stream` (a capture or trigger that asks for replay, or a rule) uploads
-///   the session as consecutive segments, one every `segmentMs`.
+///   the session as consecutive segments, one every `segmentMs`, but only
+///   the windows in which something was recorded: a screen at rest uploads
+///   the segment that shows it and then nothing until it changes or is
+///   touched, as the browser SDK sends nothing for an idle page.
 ///
-/// The session's segments never overlap: each starts where the previous one
-/// uploaded for the session ended, so the dashboard plays them in a row.
+/// The session's segments never overlap: each starts where the previous
+/// window ended, with a full snapshot of the screen as it was then, so the
+/// dashboard plays them in a row and each plays alone.
 /// Used on the client's queue; clips are assembled on a queue of their own.
 final class ReplayController {
     let transport: RecordingsTransport
@@ -30,8 +34,13 @@ final class ReplayController {
     private var maxAgeMs: Int64 = 600_000
     private var encodings = 0
     private var segmentTimer: DispatchSourceTimer?
-    /// The end of the last frames uploaded as part of the current session.
+    /// The end of the last window of the current session that was uploaded
+    /// or found at rest.
     private var sessionCursor: Int64?
+    /// The stream has not shown its screen yet (it just began, or a new
+    /// session did): its next segment is uploaded whether or not anything
+    /// was recorded in its window.
+    private var opensStream = false
     /// Counts `discardRecorded` calls: a clip asked for before the last one
     /// is dropped when it has been assembled.
     private var discards = 0
@@ -79,7 +88,13 @@ final class ReplayController {
             let nowMs = now()
             // Right after a lookback flush (a capture), streaming continues
             // where the flushed clip ended; otherwise it starts now.
-            if let cursor = sessionCursor, nowMs - cursor <= 1000 {} else { sessionCursor = nowMs }
+            if let cursor = sessionCursor, nowMs - cursor <= 1000 {
+                // The flushed clip showed the screen.
+                opensStream = false
+            } else {
+                sessionCursor = nowMs
+                opensStream = true
+            }
         }
         sync()
     }
@@ -179,6 +194,10 @@ final class ReplayController {
         let since = sessionCursor ?? until - Int64(segmentMs)
         sessionCursor = until
         guard since < until, source.hasFrames(sinceMs: since, untilMs: until) else { return }
+        // Nothing but the frame carried over: the screen was at rest, and
+        // what it shows was uploaded already.
+        guard opensStream || source.hasActivity(sinceMs: since, untilMs: until) else { return }
+        opensStream = false
         encodeSegments(sinceMs: since, untilMs: until, session: id)
     }
 
@@ -240,6 +259,7 @@ final class ReplayController {
 
     func onSessionStart() {
         sessionCursor = mode == .stream ? now() : nil
+        opensStream = mode == .stream
         source?.resetCaptureStats()
     }
 
