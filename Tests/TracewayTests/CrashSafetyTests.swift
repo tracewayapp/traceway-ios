@@ -746,23 +746,29 @@ final class CrashSafetyTests: XCTestCase {
         #endif
     }
 
-    /// §14.2 end to end on a real main thread: blocked for 2.5 s (past a
-    /// 1 s threshold, so a busy runner's late timers still see it), it is
-    /// one `AppHang` issue whose stack is inside this test's binary.
+    /// §14.2 end to end on a real main thread: blocked past the threshold,
+    /// it is one `AppHang` issue whose stack is inside this test's binary.
+    ///
+    /// Nothing here is in time for anything. The main thread stays blocked
+    /// until the watchdog has taken its stack, then runs its queue until the
+    /// watchdog's probe has ended the hang, and every hop after that is
+    /// waited for where it happens (the monitor's queue, then the client's).
+    /// A busy runner changes how long the test takes, not what it sees. The
+    /// limits only end a run in which the SDK never saw the hang.
     func testABlockedMainThreadIsOneAppHangWithItsStack() throws {
         guard Thread.isMainThread else { throw XCTSkip("the test runs off the main thread here") }
         MainThreadStack.prepare()
         BinaryImages.resetForTesting()
         let images = BinaryImages.capture()
         let mine = try XCTUnwrap(images.first { $0.loadAddr == UInt(bitPattern: #dsohandle) }?.name)
-        // What happened on the way, for the message of a failure.
-        let stackAsked = Locked(0), stackTaken = Locked(0), accepted = Locked(0)
+        // The stack of every AppHang the SDK is about to report.
+        let reported = Locked<[String]>([])
         let client = try TracewayClient.start(
             token: "token", baseUrl: "https://traceway.example.com",
             options: TracewayOptions(
                 exportDelayMs: 50,
-                beforeCapture: { error in
-                    if error.type == "AppHang" { accepted.withValue { $0 += 1 } }
+                beforeCapture: { issue in
+                    if issue.type == AppHangReport.type { reported.withValue { $0.append(issue.stackTrace ?? "") } }
                     return true
                 },
                 appHangThresholdMs: 1000, reportHangsInDebug: true
@@ -770,52 +776,45 @@ final class CrashSafetyTests: XCTestCase {
             overrides: TracewayTestOverrides(
                 transport: server,
                 deviceAttributes: ["os.name": "ios", "device.model": "iPhone15,2"],
-                vitalsHost: MainQueueVitalsHost(),
-                captureMainStack: {
-                    stackAsked.withValue { $0 += 1 }
-                    let stack = TracewayClient.mainThreadStack()
-                    if stack?.isEmpty == false { stackTaken.withValue { $0 += 1 } }
-                    return stack
-                }
+                vitalsHost: MainQueueVitalsHost()
             )
         )
-        let blockedAt = Date()
-        runMainLoop(for: 0.6)
-        // The main thread stays blocked until the watchdog has taken the
-        // hang's stack: on a slow runner its thread may tick late, so a fixed
-        // 2.5 s block could end before it looks. At most 10 s: an SDK that
-        // never sees the hang still fails below.
+        let hangs = try XCTUnwrap(client.appHangs)
+
+        // Blocked until the watchdog, on its own thread, has taken the stack.
         let blockUntil = Date().addingTimeInterval(10)
-        blockTheMainThread(seconds: 2.5)
-        while client.appHangs?.hangUnderWay != true && Date() < blockUntil {
-            blockTheMainThread(seconds: 0.05)
-        }
-        let blockedFor = Date().timeIntervalSince(blockedAt) - 0.6
-        let underWay = client.appHangs?.hangUnderWay == true
-        blockTheMainThread(seconds: 0.3)
-        runMainLoop(for: 0.5)
-        client.appHangs?.settle()
-        let deadline = Date().addingTimeInterval(15)
-        while !sent("Main thread blocked for") && Date() < deadline {
-            runMainLoop(for: 0.2)
-            client.flush(timeout: 1)
-        }
-        let answers = DispatchSemaphore(value: 0)
-        client.queue.async { answers.signal() }
-        let queueAnswers = answers.wait(timeout: .now() + 2) == .success
-        let trail = String(format: "blocked %.1f s, hang under way: %@, stack asked for %d times and taken %d, "
-            + "accepted %d, requests %d, the client's queue answers: %@", blockedFor, "\(underWay)", stackAsked.value,
-            stackTaken.value, accepted.value, server.requests.count, "\(queueAnswers)")
-        print("RR_PROBE hang \(trail)")
-        XCTAssertTrue(sent("Main thread blocked for"), "an AppHang was sent (\(trail))")
-        let hangs = server.requests(to: "/api/otel/v1/logs").filter { request in
+        while !hangs.hangUnderWay && Date() < blockUntil { blockTheMainThread(seconds: 0.05) }
+        XCTAssertTrue(hangs.hangUnderWay, "the watchdog took the stack of the blocked main thread")
+
+        // Free again: the watchdog's probe runs on the main queue and ends
+        // the hang.
+        let endUntil = Date().addingTimeInterval(10)
+        while hangs.hangUnderWay && Date() < endUntil { runMainLoop(for: 0.02) }
+        XCTAssertFalse(hangs.hangUnderWay, "the probe ended the hang")
+        // That was the hang: whatever holds the main thread from here on
+        // (a wait below, on a busy runner) is not watched.
+        client.vitals?.stop()
+
+        // The monitor's queue hands the hang to the client.
+        hangs.settle()
+        XCTAssertEqual(reported.value.count, 1, "one AppHang")
+        let trace = reported.value.first ?? ""
+        XCTAssertTrue(trace.hasPrefix("AppHang: Main thread blocked for"), trace)
+        XCTAssertTrue(trace.contains(" \(mine)"), "a frame inside \(mine)")
+
+        // The client's queue records it; the exporter's thread sends it.
+        // (The main run loop keeps running: a main thread blocked here
+        // would be a second hang.)
+        client.onQueueSync {}
+        let sendUntil = Date().addingTimeInterval(15)
+        while !sent("Main thread blocked for") && Date() < sendUntil { runMainLoop(for: 0.05) }
+        let sentHangs = server.requests(to: "/api/otel/v1/logs").filter { request in
             var body = request.body
             if request.headers["Content-Encoding"] == "gzip", let plain = Gzip.decompress(body) { body = plain }
             return body.range(of: Data("Main thread blocked for".utf8)) != nil
         }
-        XCTAssertEqual(hangs.count, 1, "one AppHang")
-        XCTAssertTrue(sent("AppHang"))
-        XCTAssertTrue(sent(" \(mine)"), "a frame inside \(mine)")
+        XCTAssertEqual(sentHangs.count, 1, "the AppHang was sent, once")
+        XCTAssertTrue(sent(" \(mine)"), "with a frame inside \(mine)")
     }
     #endif
 }
