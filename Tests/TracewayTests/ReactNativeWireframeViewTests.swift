@@ -129,8 +129,9 @@ final class ReactNativeWireframeViewTests: WireframeViewTestCase {
 
     func testRunsOfATextAreSpans() throws {
         let string = NSMutableAttributedString(attributedString: text("Total: "))
+        // (`boldSystemFont` is the semibold face, weight 600.)
         string.append(NSAttributedString(string: "42", attributes: [
-            .font: UIFont.boldSystemFont(ofSize: 16), .foregroundColor: blue,
+            .font: UIFont.systemFont(ofSize: 16, weight: .bold), .foregroundColor: blue,
         ]))
         let paragraph = FabricParagraph(frame: CGRect(x: 20, y: 100, width: 200, height: 20), text: string)
         show(paragraph)

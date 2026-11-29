@@ -12,12 +12,16 @@ import UIKit
 final class TracewayReplayTests: XCTestCase {
     private var server: FakeServer!
     private var directory: URL!
+    /// The engines this test started, also the ones it stopped since: they
+    /// are helped along while the test waits (`settle`).
+    private let engines = Locked<[ReplayEngine]>([])
 
     override func setUp() {
         super.setUp()
         ReplayEngine.resetForTesting()
         server = FakeServer()
         directory = scratchDirectory(self)
+        engines.value = []
     }
 
     override func tearDown() {
@@ -32,13 +36,21 @@ final class TracewayReplayTests: XCTestCase {
         segmentMs: Int = 60_000,
         token: String = "token"
     ) -> ReplayEngine? {
-        ReplayEngine.start(
+        let engine = ReplayEngine.start(
             options: TracewayReplayOptions(token: token, baseUrl: "https://traceway.example.com"),
             overrides: ReplayEngine.Overrides(
                 transport: server, source: source, now: clock?.now,
                 stateDirectory: directory, segmentMs: segmentMs
             )
         )
+        if let engine = engine { track(engine) }
+        return engine
+    }
+
+    private func track(_ engine: ReplayEngine) {
+        engines.withValue { known in
+            if !known.contains(where: { $0 === engine }) { known.append(engine) }
+        }
     }
 
     /// Names the session and streams it; done when this returns, so a
@@ -49,25 +61,48 @@ final class TracewayReplayTests: XCTestCase {
         settle()
     }
 
-    /// Everything asked for so far has run on the engine's queue.
-    private func settle() { ReplayEngine.queue.sync {} }
+    /// Everything asked for so far has run: the calls on the engine's queue
+    /// (completions run there too), the clips they asked for and what the
+    /// uploads' queue had to do. These are utility queues, the first to
+    /// wait when a CI runner is busy; waiting on them from here runs them
+    /// at this thread's priority.
+    private func settle() {
+        ReplayEngine.queue.sync {}
+        if let running = ReplayEngine.current { track(running) }
+        for engine in engines.value { engine.settleForTesting() }
+    }
+
+    /// Waits until `condition` holds, helping the engine's queues along
+    /// between looks.
+    private func settles(within timeout: TimeInterval = 30, _ condition: () -> Bool) -> Bool {
+        eventually(timeout: timeout) {
+            settle()
+            return condition()
+        }
+    }
+
+    /// The replay mode in effect once what was asked for has run.
+    private func mode(of engine: ReplayEngine) -> Mode {
+        settle()
+        return engine.onQueueForTesting { engine.replay.mode }
+    }
 
     private func setSession(_ session: String?) {
         TracewayReplay.setSession(session)
         settle()
     }
 
-    private func drained(_ timeout: TimeInterval = 5) -> Bool {
+    private func drained(_ timeout: TimeInterval = 30) -> Bool {
         let sent = Locked<Bool?>(nil)
         TracewayReplay.drain(timeout: timeout) { sent.value = $0 }
-        _ = eventually(timeout: timeout + 2) { sent.value != nil }
+        _ = settles(within: timeout + 5) { sent.value != nil }
         return sent.value ?? false
     }
 
     private func flushed(_ lookbackMs: Int64 = 30_000, exceptionId: String? = nil) -> Bool? {
         let made = Locked<Bool?>(nil)
         TracewayReplay.flush(lookbackMs: lookbackMs, exceptionId: exceptionId) { made.value = $0 }
-        _ = eventually { made.value != nil }
+        _ = settles { made.value != nil }
         return made.value
     }
 
@@ -159,7 +194,7 @@ final class TracewayReplayTests: XCTestCase {
     func testAStreamingSessionPostsConsecutiveSegments() {
         start(FakeReplaySource(), segmentMs: 200)
         stream("s1")
-        XCTAssertTrue(eventually(timeout: 10) { self.uploadedIndexes("s1").count >= 3 })
+        XCTAssertTrue(settles { self.uploadedIndexes("s1").count >= 3 })
         let indexes = uploadedIndexes("s1")
         XCTAssertEqual(indexes, Array(0..<indexes.count))
         XCTAssertTrue(server.segments.allSatisfy { $0["sessionId"]?.string == "s1" && $0["exceptionId"] == nil })
@@ -183,28 +218,43 @@ final class TracewayReplayTests: XCTestCase {
         XCTAssertTrue(source.isRunning)
     }
 
-    func testBufferModeUploadsNothingUntilAFlush() {
-        start(FakeReplaySource(), segmentMs: 200)
+    /// In buffer mode nothing cuts segments: what was asked for is done,
+    /// and nothing was uploaded, until a flush.
+    func testBufferModeUploadsNothingUntilAFlush() throws {
+        let engine = try XCTUnwrap(start(FakeReplaySource(), segmentMs: 200))
         TracewayReplay.setSession("s1")
         TracewayReplay.apply(mode: "buffer", maxAgeMs: 600_000, sessionSampled: true, maskAllInputs: true, images: "off")
-        Thread.sleep(forTimeInterval: 0.7)
+        XCTAssertEqual(mode(of: engine), .buffer)
+        XCTAssertTrue(drained())
         XCTAssertTrue(server.segments.isEmpty)
+        XCTAssertEqual(flushed(), true)
+        XCTAssertTrue(drained())
+        XCTAssertEqual(uploadedIndexes("s1"), [0])
     }
 
     /// A session outside the sample, and the time without a session, never
-    /// stream; an exception still gets its clip.
-    func testAnUnsampledSessionAndNoSessionNeverStream() {
-        start(FakeReplaySource(), segmentMs: 200)
+    /// stream (they buffer); an exception still gets its clip.
+    func testAnUnsampledSessionAndNoSessionNeverStream() throws {
+        let engine = try XCTUnwrap(start(FakeReplaySource(), segmentMs: 200))
         TracewayReplay.apply(mode: "stream", maxAgeMs: 600_000, sessionSampled: true, maskAllInputs: true, images: "off")
-        Thread.sleep(forTimeInterval: 0.6)
-        XCTAssertTrue(server.segments.isEmpty, "no session")
-        TracewayReplay.setSession("s1")
+        XCTAssertEqual(mode(of: engine), .buffer, "no session")
+        // The session is told to be outside the sample before it is named:
+        // the settings in effect when a session begins are the ones it
+        // records under.
         TracewayReplay.apply(mode: "stream", maxAgeMs: 600_000, sessionSampled: false, maskAllInputs: true, images: "off")
-        Thread.sleep(forTimeInterval: 0.6)
-        XCTAssertTrue(server.segments.isEmpty, "not sampled")
+        TracewayReplay.setSession("s1")
+        XCTAssertEqual(mode(of: engine), .buffer, "not sampled")
+        XCTAssertTrue(drained())
+        XCTAssertTrue(server.segments.isEmpty)
         XCTAssertEqual(flushed(exceptionId: "e1"), true)
         XCTAssertTrue(drained())
+        XCTAssertEqual(server.segments.count, 1)
         XCTAssertEqual(server.segments.first?["exceptionId"], "e1")
+
+        TracewayReplay.apply(mode: "stream", maxAgeMs: 600_000, sessionSampled: true, maskAllInputs: true, images: "off")
+        XCTAssertEqual(mode(of: engine), .stream, "in the sample")
+        TracewayReplay.setSession(nil)
+        XCTAssertEqual(mode(of: engine), .buffer, "the session ended")
     }
 
     func testSwitchingTheSessionCutsTheOldOnesLastSegmentAndRestartsTheIndex() {
@@ -306,12 +356,12 @@ final class TracewayReplayTests: XCTestCase {
         stream("s1")
         clock.advance(1500)
         TracewayReplay.stop()
-        XCTAssertTrue(eventually { self.server.segments.count == 1 })
+        XCTAssertTrue(settles { self.server.segments.count == 1 })
         XCTAssertEqual(server.segments.first?["sessionId"], "s1")
         XCTAssertEqual(server.segments.first?["segmentIndex"], 0)
         XCTAssertEqual(source.captures.first?.until, clock.now())
         XCTAssertEqual(source.captures.first?.since, clock.now() - 1500)
-        XCTAssertTrue(eventually { !source.isRunning })
+        XCTAssertTrue(settles { !source.isRunning })
     }
 
     func testModeOffStopsRecordingAndDiscards() {
@@ -391,7 +441,7 @@ final class TracewayReplayTests: XCTestCase {
         XCTAssertEqual(flushed(), true)
         let stats = Locked<[String: Double]?>(nil)
         TracewayReplay.stats { stats.value = $0 }
-        XCTAssertTrue(eventually { stats.value != nil })
+        XCTAssertTrue(settles { stats.value != nil })
         let values = stats.value ?? [:]
         XCTAssertEqual(values["traceway.collection.events"], 1)
         XCTAssertGreaterThan(values["traceway.collection.bytes"] ?? 0, 0)
@@ -412,7 +462,7 @@ final class TracewayReplayTests: XCTestCase {
         XCTAssertTrue(drained(), "given up: nothing is left to send")
         let stats = Locked<[String: Double]?>(nil)
         TracewayReplay.stats { stats.value = $0 }
-        XCTAssertTrue(eventually { stats.value != nil })
+        XCTAssertTrue(settles { stats.value != nil })
         XCTAssertEqual(stats.value?["traceway.replay.failed_segments"], 1)
     }
 
@@ -456,7 +506,8 @@ final class TracewayReplayTests: XCTestCase {
         let completions = Locked(0)
         callEverything(1, completions: completions)
         TracewayReplay.stop()
-        XCTAssertTrue(eventually { completions.value == TracewayReplayTests.completionsPerCall })
+        XCTAssertTrue(settles { completions.value == TracewayReplayTests.completionsPerCall },
+                      "before a start every completion ran: \(completions.value)")
         XCTAssertFalse(TracewayReplay.isRunning)
         XCTAssertTrue(server.requests.isEmpty)
 
@@ -465,7 +516,8 @@ final class TracewayReplayTests: XCTestCase {
         TracewayReplay.stop()
         TracewayReplay.stop()
         callEverything(3, completions: completions)
-        XCTAssertTrue(eventually { completions.value == 3 * TracewayReplayTests.completionsPerCall })
+        XCTAssertTrue(settles { completions.value == 3 * TracewayReplayTests.completionsPerCall },
+                      "while it ran and after the stop every completion ran: \(completions.value)")
     }
 
     func testEveryCallIsSafeFromManyThreadsAtOnce() {
@@ -478,7 +530,7 @@ final class TracewayReplayTests: XCTestCase {
             }
             self.callEverything(i, completions: completions)
         }
-        XCTAssertTrue(eventually(timeout: 15) { completions.value == 24 * TracewayReplayTests.completionsPerCall },
+        XCTAssertTrue(settles(within: 60) { completions.value == 24 * TracewayReplayTests.completionsPerCall },
                       "every completion ran, once: \(completions.value)")
         // The engine still works.
         TracewayReplay.stop()
@@ -511,8 +563,10 @@ final class TracewayReplayTests: XCTestCase {
         XCTAssertEqual(flushed(), true)
         let answers = Locked<[Bool]>([])
         TracewayReplay.drain(timeout: 0.2) { sent in answers.withValue { $0.append(sent) } }
-        XCTAssertTrue(eventually { !answers.value.isEmpty })
-        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertTrue(settles { !answers.value.isEmpty })
+        // The upload never answers: the drain itself can only end at its
+        // timeout, and what the engine has queued is done.
+        settle()
         XCTAssertEqual(answers.value, [false])
     }
 }
@@ -536,10 +590,14 @@ private final class FakeReplayBackgroundTasks: BackgroundTasks {
 }
 
 extension TracewayReplayTests {
-    /// Runs the main run loop until `condition` holds.
-    private func spin(until condition: () -> Bool, timeout: TimeInterval = 10) -> Bool {
+    /// Runs the main run loop until `condition` holds, helping the engine's
+    /// queues along between looks (a busy CI Simulator takes many seconds
+    /// to give a utility queue its turn).
+    private func spin(until condition: () -> Bool, timeout: TimeInterval = 60) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
-        while !condition() && Date() < deadline {
+        while Date() < deadline {
+            settle()
+            if condition() { return true }
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         }
         return condition()

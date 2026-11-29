@@ -130,7 +130,7 @@ public enum TracewayReplay {
     /// the window, the engine not running). Uploads are kept in memory only.
     public static func flush(lookbackMs: Int64, exceptionId: String?, completion: (@Sendable (Bool) -> Void)? = nil) {
         guard let engine = ReplayEngine.current else {
-            if let completion = completion { ReplayEngine.callbacks.async { completion(false) } }
+            if let completion = completion { ReplayEngine.queue.async { completion(false) } }
             return
         }
         engine.flush(lookbackMs: lookbackMs, exceptionId: exceptionId, completion)
@@ -149,7 +149,7 @@ public enum TracewayReplay {
     /// running.
     public static func stats(_ completion: @escaping @Sendable ([String: Double]) -> Void) {
         guard let engine = ReplayEngine.current else {
-            ReplayEngine.callbacks.async { completion([:]) }
+            ReplayEngine.queue.async { completion([:]) }
             return
         }
         engine.stats(completion)
@@ -159,7 +159,7 @@ public enum TracewayReplay {
     /// far to be assembled and uploaded. True when nothing is left to send.
     public static func drain(timeout: TimeInterval, completion: @escaping @Sendable (Bool) -> Void) {
         guard let engine = ReplayEngine.current else {
-            ReplayEngine.callbacks.async { completion(true) }
+            ReplayEngine.queue.async { completion(true) }
             return
         }
         engine.drain(timeout: timeout, completion)
@@ -215,9 +215,12 @@ final class ReplayEngine {
 
     /// One queue for every engine of the process, so an engine started
     /// right after another stopped reads the state that one saved.
+    /// Completions run on it too, also when no engine runs: in the order
+    /// they were asked for.
     static let queue = DispatchQueue(label: "app.traceway.replay.engine", qos: .utility)
-    /// Where completions run when no engine does.
-    static let callbacks = DispatchQueue.global(qos: .utility)
+    /// Where a drain's timeout fires: not behind what the engine's queue
+    /// still has to do.
+    static let timeouts = DispatchQueue.global(qos: .utility)
     static let tapHandler = Locked<((TracewayTap) -> Void)?>(nil)
     static let maxLookbackMs: Int64 = 86_400_000
     static let maxDrainSeconds: TimeInterval = 60
@@ -482,7 +485,7 @@ final class ReplayEngine {
             }
             self.replay.drain { finish(self.recordings.pending == 0) }
         }
-        ReplayEngine.callbacks.asyncAfter(deadline: .now() + seconds) { finish(false) }
+        ReplayEngine.timeouts.asyncAfter(deadline: .now() + seconds) { finish(false) }
     }
 
     // MARK: - Session
@@ -662,6 +665,19 @@ final class ReplayEngine {
 
     /// Runs `body` on the engine's queue and waits for it.
     func onQueueForTesting<T>(_ body: () -> T) -> T { queue.sync(execute: body) }
+
+    /// Runs what this engine has queued so far at the caller's priority:
+    /// its calls, the clips they asked for, their hand-over to the uploads
+    /// and what the uploads' queue has to do. Its queues are utility
+    /// queues, the first to wait when a CI runner is busy; a test that only
+    /// waited for them would time out there with nothing wrong.
+    func settleForTesting() {
+        queue.sync {}
+        replay.waitForEncodesForTesting()
+        queue.sync {}
+        _ = recordings.pending
+        queue.sync {}
+    }
 
     var currentSessionForTesting: String? { queue.sync { sessionId } }
 }

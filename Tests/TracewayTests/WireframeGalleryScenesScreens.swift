@@ -51,6 +51,9 @@ extension GalleryScenes {
         // The rows on the way sized themselves: the end moved.
         table.layoutIfNeeded()
         table.scrollToRow(at: last, at: .bottom, animated: true)
+        // The checkpoint is of the list at its end, not of the scroll on
+        // its way there.
+        d.waitUntilAtRest(table) { table.bounds.maxY >= table.rectForRow(at: last).maxY - 1 }
         d.checkpoint("bottom", shows: ["Row 3.18", "Row 3.20"], hides: ["Row 1.01"], settle: 0.8)
         d.scroll(table, to: CGPoint(x: 0, y: -table.adjustedContentInset.top), seconds: 0.8)
         d.checkpoint("top", shows: ["Row 1.01"], hides: ["Row 3.18"])

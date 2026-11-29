@@ -277,6 +277,20 @@ final class GalleryDriver {
         return condition()
     }
 
+    /// Waits until `scrollView` has stayed where it is for three looks in a
+    /// row while `there` holds: an animated scroll is over (at most 20
+    /// seconds: on a busy CI Simulator it takes longer than a settle time).
+    @discardableResult
+    func waitUntilAtRest(_ scrollView: UIScrollView, there: () -> Bool = { true }) -> Bool {
+        var seen = scrollView.contentOffset
+        var still = 0
+        return wait(upTo: 20) {
+            still = scrollView.contentOffset == seen && there() ? still + 1 : 0
+            seen = scrollView.contentOffset
+            return still >= 3
+        }
+    }
+
     /// Waits until the recorder's capture holds `count` encoded pictures
     /// (at most 20 seconds: a busy CI Simulator encodes slowly), and notes it when it does not.
     func waitForPictures(_ count: Int) {
