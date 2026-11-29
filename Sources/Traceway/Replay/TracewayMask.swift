@@ -69,8 +69,13 @@ extension UIView {
 /// SwiftUI draws most content without views of its own, so the recorder
 /// masks whatever lies under this view's frame.
 final class TracewayMaskMarkerView: UIView {
+    /// Whether one was ever made: until then no window is searched for
+    /// them. Main thread.
+    static var exists = false
+
     init(mode: TracewayMaskMode) {
         super.init(frame: .zero)
+        TracewayMaskMarkerView.exists = true
         tracewayMask = mode
         isUserInteractionEnabled = false
         backgroundColor = .clear

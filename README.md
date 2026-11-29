@@ -736,6 +736,9 @@ A masked view's text and label are also left out of recorded taps, and a
 id. These are the markers the other Traceway SDKs read as a CSS class, an
 Android view tag and a Flutter key. SwiftUI's `accessibilityIdentifier` is not
 readable from the view hierarchy, so SwiftUI masks with `.tracewayMask(_:)`.
+The SDK looks for these SwiftUI masks among the first 6,000 views of a
+window; a window with more is recorded masked as a whole (text as `*`,
+images as placeholders), never unmasked where a mask was not looked for.
 `tracewayPrivacyMask` (the property and the modifier) still works and is
 deprecated.
 

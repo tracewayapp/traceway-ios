@@ -100,7 +100,10 @@ this release.
   masked SwiftUI text stays masked while it moves (its words are read once a
   second with the frame they had then, the mask is where it is now: text
   that scrolled, or whose screen was popped, was recorded unmasked for up to
-  a second while an assistive technology made it readable);
+  a second while an assistive technology made it readable); a window of
+  more than 6,000 views, where the search for SwiftUI mask markers gives up,
+  is recorded masked as a whole instead of unmasked where a marker was not
+  reached;
   touches on the system keyboard are recorded neither in the replay nor as
   taps; and when remote settings turn `replay.maskAllInputs` back on or make
   `replay.images` stricter, the frames recorded before and the clips made of
