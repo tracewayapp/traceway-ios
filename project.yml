@@ -91,6 +91,9 @@ targets:
         # DSN is baked in at build time via Info.plist variable substitution:
         # `xcodebuild ... TRACEWAY_DSN=token@https://…`. Empty on local/sim runs.
         TRACEWAY_DSN: "$(TRACEWAY_DSN)"
+        # CI/DeviceTests/StallWatch.swift: each test's duration, and the
+        # busiest threads whenever the main thread stalls for 2 s.
+        NSPrincipalClass: TracewayStallWatch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.tracewayapp.exampleTests
