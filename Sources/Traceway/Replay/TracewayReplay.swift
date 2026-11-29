@@ -317,7 +317,9 @@ final class ReplayEngine {
         recordings = RecordingsTransport(
             url: endpoints.recordings, token: token, transport: overrides?.transport ?? URLSessionTransport.shared
         )
-        // A streamed segment must leave before the frame ring wraps.
+        // A streamed segment should leave before the frame ring wraps, but
+        // a small ring must not make a streamed session an upload every
+        // fraction of a second: 5 to 10 seconds, as in `TracewayClient`.
         let fps = CapturePacer.clampedFps(options.fps)
         let ringMs = min(max(1, options.maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000 / fps
         var engine: (() -> ReplayEngine?)?
@@ -326,7 +328,7 @@ final class ReplayEngine {
             queue: ReplayEngine.queue,
             sessionId: { engine?()?.sessionId },
             nextSegmentIndex: { engine?()?.nextSegmentIndex() ?? 0 },
-            segmentMs: overrides?.segmentMs ?? min(max(Int(Double(ringMs) * 0.8), 200), 10_000),
+            segmentMs: overrides?.segmentMs ?? min(max(ringMs * 4 / 5, TracewayClient.minSegmentMs), 10_000),
             now: overrides?.now ?? Clock.nowMs
         )
         engine = { [weak self] in self }

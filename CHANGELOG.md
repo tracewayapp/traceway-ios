@@ -409,7 +409,8 @@ this release.
   full snapshot. The app going to the background from a screen at rest
   uploads the segment that shows it away: it uploaded nothing, and a replay
   never showed that the app had left.
-  A segment is 5 to 10 seconds whatever `maxBufferFrames` is.
+  A segment is 5 to 10 seconds whatever `maxBufferFrames` is, in
+  `TracewayReplay` too (it was down to 200 ms there).
 - **The main thread's time bank carries an overdraw**: a walk that takes
   longer than 100 ms is paid back before the next one (a 300 ms walk is
   followed by none for three seconds).

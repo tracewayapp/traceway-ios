@@ -16,4 +16,25 @@ final class StreamSegmentLengthTests: XCTestCase {
                                        options: TracewayOptions())
         XCTAssertEqual(usual.replay.segmentMs, 10_000)
     }
+
+    /// The same for `TracewayReplay`, which React Native hands its
+    /// `maxBufferFrames` to.
+    func testASmallFrameBufferDoesNotShortenTheReplayEnginesSegmentsEither() throws {
+        addTeardownBlock { ReplayEngine.resetForTesting() }
+        for frames in [1, 2, 10, 25, 40] {
+            ReplayEngine.resetForTesting()
+            let engine = try XCTUnwrap(ReplayEngine.start(
+                options: TracewayReplayOptions(token: "token", baseUrl: "https://traceway.example.com",
+                                               maxBufferFrames: frames, persistToDisk: false),
+                overrides: ReplayEngine.Overrides(transport: FakeHTTP(), source: ClipSource())
+            ))
+            XCTAssertGreaterThanOrEqual(engine.replay.segmentMs, 5000, "maxBufferFrames: \(frames)")
+        }
+        ReplayEngine.resetForTesting()
+        let usual = try XCTUnwrap(ReplayEngine.start(
+            options: TracewayReplayOptions(token: "token", baseUrl: "https://traceway.example.com", persistToDisk: false),
+            overrides: ReplayEngine.Overrides(transport: FakeHTTP(), source: ClipSource())
+        ))
+        XCTAssertEqual(usual.replay.segmentMs, 10_000)
+    }
 }

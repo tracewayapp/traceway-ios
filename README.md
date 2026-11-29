@@ -769,7 +769,8 @@ TracewayReplay.stop()
   (150), `debug`, `persistToDisk` (true).
 - **Nothing is recorded until `apply`** names a mode: `off`, `buffer` (the
   last frames stay on the device until `flush`) or `stream` (a segment every
-  10 seconds at most). `images` is `off`, `wifi` or `always`. An unknown
+  5 to 10 seconds, whatever `maxBufferFrames` is). `images` is `off`, `wifi`
+  or `always`. An unknown
   mode or image policy is the strictest, `off`. `maxAgeMs` bounds every
   clip's lookback. A session that is not sampled, and the time without a
   session, never stream.
