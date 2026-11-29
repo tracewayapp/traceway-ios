@@ -51,6 +51,12 @@ final class OpampClient {
     private var backoffMs: Int64 = 0
     private var timer: DispatchWorkItem?
     private var inFlight = false
+    /// Polls made at once in a row because the server's answer asked for
+    /// one (a config to report, `ReportFullState`).
+    private var promptPolls = 0
+    /// The most of them: a server that asks in every answer is then polled
+    /// at the shortest interval instead of in a loop.
+    static let maxPromptPolls = 2
     /// Completions waiting for the exchange under way.
     private var waiters: [() -> Void] = []
     private var stopped = true
@@ -256,9 +262,14 @@ final class OpampClient {
         // again. A freshly applied config is reported straight away for the
         // same reason.
         if reportNow || message.flags & serverFlagReportFullState != 0 {
-            schedule(0)
+            promptPolls += 1
+            // A server that asks again in every answer (it never accepts
+            // the state, or its config changes each time) would otherwise be
+            // polled once per round trip, for as long as the app runs.
+            schedule(promptPolls <= OpampClient.maxPromptPolls ? 0 : minIntervalMs)
             return
         }
+        promptPolls = 0
         schedule(intervalMs)
     }
 

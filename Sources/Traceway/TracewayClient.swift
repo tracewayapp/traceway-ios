@@ -225,6 +225,8 @@ public final class TracewayClient: @unchecked Sendable {
     private var capturesConfirmed = false
     private var overrideTimer: DispatchWorkItem?
     private var refreshTimer: DispatchWorkItem?
+    /// When the last polls a change asked for were made (monotonic ms).
+    private var refreshTimes: [Int64] = []
     private var flushTimer: DispatchWorkItem?
     private var progressTimer: DispatchWorkItem?
     private var savedProgressVersion = -1
@@ -324,7 +326,10 @@ public final class TracewayClient: @unchecked Sendable {
         let network = overrides?.transport ?? URLSessionTransport.shared
         transport = endpoints.map { ServerAnswerWatch(inner: network, base: $0.base) } ?? network
         recordings = RecordingsTransport(url: endpoints?.recordings, token: token ?? "", transport: transport)
-        // A streamed segment must leave before the frame ring wraps.
+        // A streamed segment should leave before the frame ring wraps, but
+        // a small ring (`maxBufferFrames` is the error clip's buffer) must
+        // not make a streamed session an upload every fraction of a second,
+        // each with a full snapshot: a segment is 5 to 10 seconds.
         let fps = options.effectiveFps
         let ringMs = min(max(1, options.maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000 / fps
         var sessionsRef: (() -> SessionManager?)?
@@ -333,7 +338,7 @@ public final class TracewayClient: @unchecked Sendable {
             queue: queue,
             sessionId: { sessionsRef?()?.currentId },
             nextSegmentIndex: { sessionsRef?()?.nextSegmentIndex() ?? 0 },
-            segmentMs: min(max(Int(Double(ringMs) * 0.8), 200), 10_000)
+            segmentMs: min(max(ringMs * 4 / 5, TracewayClient.minSegmentMs), 10_000)
         )
 
         let scheduler = overrides?.metricsScheduler ?? DispatchMetricsScheduler()
@@ -406,6 +411,9 @@ public final class TracewayClient: @unchecked Sendable {
         sessionsRef = { [weak self] in self?.sessions }
         hangSink.value = { [weak self] hang in self?.reportAppHang(hang) }
     }
+
+    /// The shortest streamed replay segment, whatever `maxBufferFrames`.
+    static let minSegmentMs = 5000
 
     /// Takes the main thread's stack while it is blocked; nil where it
     /// cannot be taken.
@@ -1333,9 +1341,12 @@ public final class TracewayClient: @unchecked Sendable {
         }
     }
 
-    /// Flushes and stops the SDK, waiting up to 10 seconds. A new
-    /// `Traceway.initialize` starts it again, also while this one finishes.
-    /// Calls while a shutdown is under way wait for that one.
+    /// Flushes and stops the SDK, waiting up to 10 seconds; on the main
+    /// thread at most 2, as `flush` does (a longer block there is a hang the
+    /// system may end the app for), and the rest of the shutdown finishes
+    /// in the background. A new `Traceway.initialize` starts it again, also
+    /// while this one finishes. Calls while a shutdown is under way wait
+    /// for that one.
     public func shutdown() {
         shutdownLock.lock()
         let first = !stoppingState
@@ -1346,11 +1357,11 @@ public final class TracewayClient: @unchecked Sendable {
         shutdownLock.unlock()
         stopProcessCapture()
         if first { stop() }
-        if !isOnQueue { _ = stopped.wait(timeout: .now() + 10) }
+        awaitStopped(timeout: Thread.isMainThread ? TracewayClient.mainThreadFlushLimit : 10)
     }
 
     /// Waits up to `timeout` seconds for a shutdown under way.
-    private func awaitStopped(timeout: TimeInterval) {
+    func awaitStopped(timeout: TimeInterval) {
         guard !isOnQueue else { return }
         _ = stopped.wait(timeout: .now() + timeout)
     }
@@ -1736,8 +1747,8 @@ public final class TracewayClient: @unchecked Sendable {
                     "browser.css_selector": .string(target.selector),
                     "browser.tag_name": .string(target.tag),
                     "app.widget.name": .string(target.tag),
-                    "app.screen.coordinate.x": .int(Int(x.rounded())),
-                    "app.screen.coordinate.y": .int(Int(y.rounded())),
+                    "app.screen.coordinate.x": .int(Int(saturating: x.rounded())),
+                    "app.screen.coordinate.y": .int(Int(saturating: y.rounded())),
                 ]
                 if let id = target.id { attrs["app.widget.id"] = .string(id) }
                 if let text = target.text { attrs["app.widget.text"] = .string(text) }
@@ -2200,16 +2211,31 @@ public final class TracewayClient: @unchecked Sendable {
         return .applied
     }
 
+    /// The polls a change may ask for in `refreshWindowMs`; further changes
+    /// wait until the oldest of them is that old.
+    static let refreshesPerWindow = 2
+    static let refreshWindowMs: Int64 = 60_000
+
     /// A targeting attribute or the session changed: let the server
-    /// re-evaluate its rules soon, without a poll per change.
+    /// re-evaluate its rules soon (2 s later), without a poll per change,
+    /// and at most `refreshesPerWindow` times a minute: an attribute that
+    /// changes all the time must not become a poll every 2 s.
     private func scheduleRefresh() {
         guard opamp != nil, refreshTimer == nil else { return }
+        let now = AppVitals.monotonicMs()
+        refreshTimes.removeAll { now - $0 >= TracewayClient.refreshWindowMs }
+        var delayMs: Int64 = 2000
+        if refreshTimes.count >= TracewayClient.refreshesPerWindow, let oldest = refreshTimes.first {
+            delayMs = max(delayMs, oldest + TracewayClient.refreshWindowMs - now)
+        }
         let work = DispatchWorkItem { [weak self] in
-            self?.refreshTimer = nil
-            self?.opamp?.refresh()
+            guard let self = self else { return }
+            self.refreshTimer = nil
+            self.refreshTimes.append(AppVitals.monotonicMs())
+            self.opamp?.refresh()
         }
         refreshTimer = work
-        queue.asyncAfter(deadline: .now() + 2, execute: work)
+        queue.asyncAfter(deadline: .now() + .milliseconds(Int(delayMs)), execute: work)
     }
 
     // MARK: - Testing
@@ -2238,6 +2264,8 @@ public final class TracewayClient: @unchecked Sendable {
     static func resetForTesting() {
         let client = shared
         client?.shutdown()
+        // A test leaves nothing of its client behind, wherever it runs.
+        client?.awaitStopped(timeout: 10)
         sharedLock.lock()
         _shared = nil
         _everStarted = false
