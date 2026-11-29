@@ -60,6 +60,11 @@ jobs:
       - name: Run the new tests on main's sources
         run: CI/red-on-main.sh
 
+      # The pacing branch's own regressions, against the pacer the full
+      # benchmark measured (main has no pacer to run them against).
+      - name: Run the new pacing tests on 239faa5's sources
+        run: RED_BASE=239faa5 RED_LIST=CI/red-on-239faa5.txt CI/red-on-main.sh
+
   # ---------------------------------------------------------------------------
   # Fast logic suite on the macOS host + iOS compile verification. No secrets.
   # The OpenTelemetry Swift dependencies need Xcode 26.4+ (Swift 6.3).
