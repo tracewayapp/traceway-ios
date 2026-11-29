@@ -165,6 +165,41 @@ final class AppHangTests: XCTestCase {
         XCTAssertNil(AppHangMonitor.takeFatal(directory: directory))
     }
 
+    /// The watchdog decides on its thread that a probe has stalled; the
+    /// main thread can come back before the monitor is told, or while the
+    /// stack is taken. A stall that arrives after its probe ran must not
+    /// leave a hang under way that nothing ends: its file would be reported
+    /// as a fatal hang by the next start.
+    func testAStallToldAfterItsProbeRanLeavesNoHangBehind() {
+        let directory = temporaryDirectory()
+        let reports = Locked<[AppHangReport]>([])
+        let hangs = monitor(directory: directory, now: Locked(1_800_000_000_000), reports: reports)
+        hangs.recovered(id: 3, blockedMs: 1200)
+        hangs.stalled(id: 3, waitedMs: 1100)
+        hangs.settle()
+        XCTAssertFalse(hangs.hangUnderWay)
+        XCTAssertNil(AppHangMonitor.takeFatal(directory: directory))
+
+        // The main thread comes back while its stack is taken.
+        var racing: AppHangMonitor?
+        racing = monitor(directory: directory, now: Locked(1_800_000_000_000), reports: reports, stack: {
+            racing?.recovered(id: 5, blockedMs: 1300)
+            return [0x1000]
+        })
+        racing?.stalled(id: 5, waitedMs: 1100)
+        racing?.settle()
+        XCTAssertEqual(racing?.hangUnderWay, false)
+        XCTAssertNil(AppHangMonitor.takeFatal(directory: directory))
+        XCTAssertTrue(reports.value.isEmpty, "a stack taken after the hang is not the hang's")
+
+        // The next hang is one as usual.
+        hangs.stalled(id: 4, waitedMs: 2500)
+        XCTAssertTrue(hangs.hangUnderWay)
+        hangs.recovered(id: 4, blockedMs: 3000)
+        hangs.settle()
+        XCTAssertEqual(reports.value.count, 1)
+    }
+
     /// The watchdog stops when the app leaves the foreground; the probe of
     /// a hang under way then never reports back.
     func testAHangUnderWayWhenTheAppLeavesTheForegroundIsNotLeftForTheNextStart() {

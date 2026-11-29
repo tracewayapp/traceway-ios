@@ -85,6 +85,10 @@ final class AppHangMonitor {
     private var current: (id: Int, hang: AppHangReport)?
     private var lastWriteMs: Int64 = 0
     private var cancels = 0
+    /// The last probe that ran after a stall: a stall of it that is told
+    /// later (the watchdog decided before the main thread came back) is not
+    /// a hang under way.
+    private var endedId: Int?
 
     init(
         thresholdMs: Int64,
@@ -117,7 +121,9 @@ final class AppHangMonitor {
         lock.lock()
         let known = current?.id == id
         let cancels = self.cancels
+        let ended = endedId == id
         lock.unlock()
+        guard !ended else { return }
         if known {
             lock.lock()
             defer { lock.unlock() }
@@ -140,8 +146,9 @@ final class AppHangMonitor {
         )
         lock.lock()
         defer { lock.unlock() }
-        // Cancelled while its stack was taken: nothing is kept of it.
-        guard cancels == self.cancels else { return }
+        // Cancelled, or over, while its stack was taken: nothing is kept of
+        // it (the stack is not the hang's any more).
+        guard cancels == self.cancels, endedId != id else { return }
         current = (id, hang)
         lastWriteMs = nowMs()
         persistLocked(hang)
@@ -151,6 +158,7 @@ final class AppHangMonitor {
     func recovered(id: Int, blockedMs: Int64) {
         lock.lock()
         defer { lock.unlock() }
+        endedId = id
         guard var ended = current?.hang, current?.id == id else { return }
         current = nil
         ended.blockedMs = blockedMs
