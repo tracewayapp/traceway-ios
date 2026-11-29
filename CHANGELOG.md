@@ -439,6 +439,10 @@ this release.
   is cut. All of it waited until the clock had caught up with where it was,
   ten minutes for a clock set back by ten. (A step of less than ten seconds
   still costs the frames read until it has passed.)
+- **A second trip to the background** while the flush of the first still
+  runs has a background task of its own. It shared the first one's, which
+  ended with the first flush: the second flush was suspended half way and
+  went on at the next foreground.
 - **`shutdown()` sends what was on its way**: an exception captured just
   before it (it waited for the read of the unified log, and found the SDK
   stopped when the read was done or half a second had passed), and what a

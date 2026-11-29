@@ -78,7 +78,6 @@ final class PlatformHooks {
     private weak var client: TracewayClient?
     private let clientId: ObjectIdentifier
     private var observers: [NSObjectProtocol] = []
-    private var backgroundTask: BackgroundTask?
     let recorder: WireframeRecorder?
     let touches = TouchTracker()
     /// Frames, lifecycle and the main thread for the app performance metrics.
@@ -218,16 +217,12 @@ final class PlatformHooks {
     /// flush's completion and by its expiration handler, not by the hooks:
     /// it ends even when the hooks are gone first (a shutdown, or a newer
     /// client), since iOS kills an app whose task is still open when its
-    /// time runs out.
+    /// time runs out. Each trip to the background has a task of its own:
+    /// one shared with a flush still running from the trip before ended
+    /// with that flush, and left this one without a task.
     private func didEnterBackground() {
         guard let client = client else { return }
-        let task: BackgroundTask
-        if let open = backgroundTask, open.isOpen {
-            task = open
-        } else {
-            task = BackgroundTask(PlatformHooks.backgroundTasks, name: "Traceway flush")
-            backgroundTask = task
-        }
+        let task = BackgroundTask(PlatformHooks.backgroundTasks, name: "Traceway flush")
         client.appPaused { DispatchQueue.main.async { task.end() } }
     }
 
