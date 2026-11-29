@@ -56,7 +56,9 @@ final class UIViewPath: SelectorPath {
         while let candidate = current, depth < 64, !(candidate is UIWindow) {
             // `_UIHostingView<…>`, also in list cells; or a hosting
             // controller's root view, whatever its class is called.
-            if String(describing: type(of: candidate)).contains("HostingView") { return candidate }
+            // (React Native's `RCTSurfaceHostingView` holds ordinary views.)
+            let name = String(describing: type(of: candidate))
+            if name.contains("HostingView"), !name.hasPrefix("RCT") { return candidate }
             if let controller = candidate.next as? UIViewController,
                String(describing: type(of: controller)).hasPrefix("UIHostingController<") {
                 return candidate
@@ -192,6 +194,10 @@ private func ownText(_ view: UIView) -> String? {
     if let button = view as? UIButton {
         return button.currentTitle ?? button.currentAttributedTitle?.string
     }
+    // React Native's `<Text>` draws its string itself.
+    if ClassInfo.of(view).react == .paragraph {
+        return (WireframeCapture.reactAttributedText(of: view) ?? nil)?.string
+    }
     return nil
 }
 
@@ -270,7 +276,7 @@ func describeTap(_ path: UIViewPath, includeText: Bool = true) -> TapTarget? {
     let classifier = TapClassifier<UIView>(
         isBoundary: { $0 is UIWindow },
         isControl: isTapOwner,
-        isContent: { $0 is UILabel || $0 is UIImageView },
+        isContent: { $0 is UILabel || $0 is UIImageView || ClassInfo.of($0).react == .paragraph },
         isMasked: { isMasked(path, from: $0) },
         shownText: { shownText($0, includeMasked: false) }
     )

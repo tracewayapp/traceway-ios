@@ -86,8 +86,9 @@ final class PlatformHooks {
 
     private init(client: TracewayClient) {
         self.client = client
-        clientId = ObjectIdentifier(client)
-        if client.options.screenCapture, !client.standalone {
+        let id = ObjectIdentifier(client)
+        clientId = id
+        if client.options.screenCapture, !client.standalone, PlatformHooks.takeScreen(id) {
             let recorder = WireframeRecorder(
                 maxFrames: max(2, client.options.maxBufferFrames),
                 fps: client.options.effectiveFps,
@@ -103,6 +104,15 @@ final class PlatformHooks {
         vitalsHost = client.vitals.map { UIKitVitalsHost(frames: $0.recordsMetrics) }
     }
 
+    /// Whether the client `clientId` records the screen: not while the
+    /// replay engine that runs without a client (`TracewayReplay`) does. The
+    /// first of the two keeps the screen, and the log says so once.
+    private static func takeScreen(_ clientId: ObjectIdentifier) -> Bool {
+        if ScreenClaim.take(clientId) { return true }
+        Log.once("screen claim", "screenCapture is off: TracewayReplay already records the screen in this process")
+        return false
+    }
+
     static func install(_ client: TracewayClient) {
         let work = {
             current?.removeObservers()
@@ -110,6 +120,7 @@ final class PlatformHooks {
             // The screen is this client's now: the recorder of the one it
             // took over (still shutting down) stops capturing.
             current?.recorder?.stop()
+            if let previous = current { ScreenClaim.release(previous.clientId) }
             let hooks = PlatformHooks(client: client)
             current = hooks
             hooks.addObservers()
@@ -121,8 +132,13 @@ final class PlatformHooks {
             client.screen.viewport = PlatformHooks.viewport()
             if !swizzled {
                 swizzled = true
-                UIApplication.tracewaySwizzleSendEvent()
-                UIViewController.tracewaySwizzleViewDidAppear()
+                AppEventHooks.client = AppEventHooks.Receiver(
+                    sendEvent: { event in
+                        if let hooks = PlatformHooks.active { hooks.touches.handle(event, hooks: hooks) }
+                    },
+                    viewDidAppear: { controller in PlatformHooks.active?.viewDidAppear(controller) }
+                )
+                AppEventHooks.install()
             }
             if client.vitals?.recordsMetrics == true, !displaySwizzled {
                 displaySwizzled = true
@@ -161,6 +177,7 @@ final class PlatformHooks {
         hooks.removeObservers()
         hooks.vitalsHost?.uninstall()
         hooks.recorder?.stop()
+        ScreenClaim.release(clientId)
         current = nil
     }
 
@@ -477,9 +494,7 @@ extension UIApplication {
             let block: @convention(block) (AnyObject, UIEvent) -> Void = { application, event in
                 // Before the event is delivered, so the tap names what was
                 // under the finger, not what the tap brings up.
-                guarded("sendEvent") {
-                    if let hooks = PlatformHooks.active { hooks.touches.handle(event, hooks: hooks) }
-                }
+                guarded("sendEvent") { AppEventHooks.sendEvent(event) }
                 call(application, selector, event)
             }
             return block
@@ -537,7 +552,7 @@ extension UIViewController {
                 call(controller, selector, animated)
                 guarded("viewDidAppear") {
                     if let controller = controller as? UIViewController {
-                        PlatformHooks.active?.viewDidAppear(controller)
+                        AppEventHooks.viewDidAppear(controller)
                     }
                 }
             }

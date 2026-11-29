@@ -34,6 +34,9 @@ image views show (see [Images](#images)).
 | `Replay/CollectionBudget.swift` | `CollectionBudget` | per-session bytes, events and image bytes |
 | `Replay/TracewayMask.swift` | `TracewayMaskMode` | blank and blur masks |
 | `Internal/NetworkState.swift` | `NetworkState` | whether the connection is unmetered |
+| `Wireframe/WireframeReactNative.swift`, `WireframeReactNativeCapture.swift` | `ReactNativeRole`, `ReactNativeContour`, `ReactNativeCorners`, extension of `WireframeCapture` | React Native's views: text, borders drawn as images, corners that differ |
+| `Replay/TracewayReplay.swift` | `TracewayReplay`, `ReplayEngine` | the recorder and its uploads without a client (React Native) |
+| `Replay/ScreenClaim.swift` | `ScreenClaim` | one recorder per process |
 
 ## Pipeline
 
@@ -171,6 +174,46 @@ Layers no view owns: `CAGradientLayer` (axial, radial, conic), `CAShapeLayer`
 others a picture or the placeholder). Layers with a `dest` compositing filter
 cut out and are not painted. A window dim (`UIDimmingView`) is a plain view
 with a translucent background and converts as a `group`.
+
+## React Native
+
+React Native (the Fabric renderer; its sources were read from 0.76 to 0.88)
+puts real UIViews on screen, so most of an app converts as UIKit. What its
+views draw outside UIKit's properties is read by class name, the way
+`ClassInfo` knows SwiftUI's classes, without importing React Native. A view
+of another app that happens to have such a layer is not touched: the rules
+below apply to `RCTViewComponentView` and its subclasses only.
+
+| React Native | Views and layers | Result |
+|---|---|---|
+| `<Text>` | `RCTParagraphComponentView` draws its string in the `drawRect:` of a private child, `RCTParagraphTextView` | the string from the paragraph's `attributedText`: font size, weight, italic, color, letter spacing, line height and alignment of its first run, the other runs as up to 50 `<span>`s; one line `t n`, more `t`; the drawing child is left out. From 0.87 the text sits inside padding and border (the child's `drawingFrame`); before, it takes the paragraph's box |
+| `<View>` background, uniform border and radius, `overflow: 'hidden'` | on the view's own layer when Core Animation can draw them | a `group` box, as for any view |
+| `<View>` with a border behind its content (a visible border without `overflow: 'hidden'`), or sides or corners that differ | background in a sublayer at `zPosition` -1024, the border as an image in the `contents` of a sublayer at -1023 | the background box with its radius; the border as inset shadows in the width and color of each side, read from the image (at most 512 px a side, once per image) |
+| corners that differ | a `CAShapeLayer` mask on the background layer, and on the view when it clips | `border-radius` per corner, from the ends of the path's arcs |
+| `boxShadow` | a sublayer that is only its shadow, under an even-odd mask | `box-shadow` with its blur, offset and spread; an inset shadow as `inset` with its blur |
+| `filter: brightness()` | a gray sublayer with the `multiplyBlendMode` compositing filter | the same gray with `mix-blend-mode:multiply` |
+| `<Image>` | `RCTImageComponentView` holds a `UIImageView` (`RCTUIImageViewAnimated`) | `image`; with `tintColor` the image is a template and keeps its shape |
+| `<TextInput>` | `RCTUITextField` (a `UITextField`) or `RCTUITextView` (a `UITextView`) | `field`; the placeholder of an empty multiline input is the label `RCTUITextView` keeps among its subviews |
+| `<ScrollView>`, `<Switch>`, `<Modal>`, `<ActivityIndicator>` | `UIScrollView`, `UISwitch`, a presented view controller, `UIActivityIndicatorView` | `scroll`, `toggle`, the windows' walk, `progress` |
+| the root | `RCTSurfaceHostingView`, `RCTSurfaceHostingProxyRootView` | plain views: their names hold `HostingView`, and they are not SwiftUI hosting views (no accessibility read) |
+
+- **Masks**: React Native sets a component's `testID` as the
+  `accessibilityIdentifier` of its view (for `<Image>` and `<TextInput>`, of
+  the inner image view or field), so `testID="traceway-mask"` and
+  `testID="traceway-blank"` mask like the identifiers do in UIKit.
+- **Taps**: a tap on a `<Text>` reports the paragraph with its string, and
+  the `testID` of the pressable around it as the id.
+- **Safety**: `attributedText` and `drawingFrame` are read only from an
+  object that answers their selectors. A React Native without them keeps the
+  dashed outline for its text; nothing raises.
+- **Not recorded**: the dashes of a dashed or dotted border (it is solid,
+  and a side whose middle falls in a gap has none), the offset and spread of
+  an inset `boxShadow`, the radius of an `outline`, the rounding of an
+  `<Image>` whose corners differ, `blur` and the other filters React Native
+  draws through SwiftUI (0.88), truncation (`numberOfLines`: a long text is
+  not cut in the replay) and the padding of a `<Text>` before 0.87. Each
+  frame of an animated image is a picture of its own (or the placeholder),
+  within the picture limits.
 
 ## Images
 
@@ -330,9 +373,17 @@ gzipped, to `/api/recordings`; an exception's clip carries its
 | replay per session | 50 MiB and 10,000 rrweb events (`CollectionBudget`) |
 | upload queue | 10 MiB, retries after 5 s, 30 s and 120 s |
 | SwiftUI text | read at most once a second per hosting view, 400 elements, 200 texts |
+| React Native border image | read at most 512 px a side (larger ones scaled down), once per image; 500 remembered |
 
 ## Testing
 
+- `WireframeReactNativeTests.swift` (every platform): React Native's classes
+  by name, the border read back from an image, the corners of a mask path.
+  `ReactNativeWireframeViewTests.swift` (iOS Simulator): stand-ins with the
+  class names, properties and layers of React Native's views, and what the
+  wireframe makes of them.
+- `TracewayReplayTests.swift` (every platform): the engine without a client,
+  with a server in memory.
 - `WireframeDiffTests.swift`, `WireframeCssTests.swift`,
   `WireframeRecorderTests.swift`, `WireframeGlyphsTests.swift` and
   `WireframeStylesheetTests.swift` (every platform): the diff replayed by a

@@ -41,6 +41,46 @@ struct ShopApp {
     }
 }
 
+/// Session replay on its own, driven from a main-actor object as a bridge
+/// to another SDK is: the tap handler runs on the main thread and may touch
+/// main-actor state; the completions run on a background queue and are
+/// `@Sendable`, so they cannot touch it by mistake.
+@MainActor
+final class ReplayBridge {
+    private(set) var taps = 0
+
+    func record(session: String) -> Bool {
+        // Nothing listens on port 9: what a test uploads goes nowhere.
+        let options = TracewayReplayOptions(token: "token", baseUrl: "http://127.0.0.1:9", persistToDisk: false)
+        guard TracewayReplay.start(options: options) else { return false }
+        TracewayReplay.setSession(session)
+        TracewayReplay.apply(mode: "buffer", maxAgeMs: 600_000, sessionSampled: true, maskAllInputs: true, images: "wifi")
+        TracewayReplay.setScreenName("/checkout")
+        TracewayReplay.onTap = { tap in
+            if tap.selector != nil { self.taps += 1 }
+        }
+        return TracewayReplay.isRunning
+    }
+
+    func upload(exceptionId: String) async -> Bool {
+        let made = await withCheckedContinuation { continuation in
+            TracewayReplay.flush(lookbackMs: 30_000, exceptionId: exceptionId) { continuation.resume(returning: $0) }
+        }
+        let stats = await withCheckedContinuation { continuation in
+            TracewayReplay.stats { continuation.resume(returning: $0) }
+        }
+        _ = await withCheckedContinuation { continuation in
+            TracewayReplay.drain(timeout: 0.2) { continuation.resume(returning: $0) }
+        }
+        return made || stats["traceway.replay.failed_segments"] == 0
+    }
+
+    func stop() {
+        TracewayReplay.onTap = nil
+        TracewayReplay.stop()
+    }
+}
+
 /// A view model with an async interaction.
 @MainActor
 final class CheckoutModel {
@@ -85,5 +125,15 @@ final class ReadmeSnippetsTests: XCTestCase {
         XCTAssertNil(Traceway.initialize(options: TracewayOptions(serviceName: "shop-app")))
         _ = Traceway.defaultBaseUrl
         Traceway.shutdown()
+    }
+
+    func testSessionReplayOnItsOwnBuildsAndRunsInSwift6() async {
+        let bridge = await ReplayBridge()
+        let running = await bridge.record(session: "7f0c9a52")
+        XCTAssertTrue(running)
+        _ = await bridge.upload(exceptionId: "3d6f7c1e")
+        await bridge.stop()
+        XCTAssertFalse(TracewayReplay.isRunning)
+        XCTAssertEqual(TracewayReplay.deviceAttributes()["os.name"], "ios")
     }
 }

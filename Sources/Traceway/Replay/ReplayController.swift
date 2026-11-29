@@ -281,6 +281,12 @@ final class ReplayController {
         encoder.async { [queue] in queue.async { done.value() } }
     }
 
+    /// Tests: returns once the clips asked for so far are assembled. Not to
+    /// be called on the client's queue.
+    func waitForEncodesForTesting() {
+        encoder.sync {}
+    }
+
     /// Waits (off the client's queue) for clips being assembled and for
     /// their upload, then runs `completion` on the client's queue.
     func drain(_ completion: @escaping () -> Void) {

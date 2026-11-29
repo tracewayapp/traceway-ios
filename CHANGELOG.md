@@ -37,6 +37,27 @@ this release.
   (`#pay`); `.tracewayScreen(_:route:)` records `pop` when a screen comes back,
   takes the route template, and wins over hosting controllers, which are no
   longer screens once a view is named this way.
+- **Session replay on its own**: `TracewayReplay` runs the wireframe recorder
+  and its uploads without the rest of the SDK, for the React Native SDK
+  (`@tracewayapp/react-native`), which sends its telemetry from JavaScript:
+  `start(options:)`, `setSession`, `apply(mode:maxAgeMs:sessionSampled:maskAllInputs:images:)`,
+  `flush(lookbackMs:exceptionId:completion:)`, `setScreenName`, `stats`,
+  `drain(timeout:completion:)`, `stop`, `deviceAttributes()`, `sdkVersion`
+  and `onTap`.
+  One recorder holds the screen per process: it does not start while a
+  client with `screenCapture` runs, and such a client started after it
+  records no screen. The React Native package depends on this Swift
+  package and calls only `TracewayReplay`; `TracewayReplay.sdkVersion` is
+  the SDK's version.
+- **React Native in the wireframe**: a `<Text>` is its string in its fonts,
+  colors, alignment and runs (it was a dashed outline), a border React
+  Native draws as an image is a border in its width and color, corners that
+  differ come from the mask path, a `boxShadow` keeps its offset and spread,
+  a `brightness` filter is multiplied instead of painted over the view, the
+  placeholder of an empty multiline `<TextInput>` is shown, and
+  `RCTSurfaceHostingView` is no longer read as a SwiftUI hosting view. Taps
+  on a `<Text>` carry its string. Known by class name, without React
+  Native; apps without it record as before.
 - **Swift 6**: the public types are `Sendable`, `beforeCapture` is
   `@Sendable` (called on the thread that captured the issue), and the async
   `run` of an interaction stays on the caller's actor; README snippets compile
