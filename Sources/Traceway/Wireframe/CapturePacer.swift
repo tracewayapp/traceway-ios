@@ -8,19 +8,25 @@ import Foundation
 /// - Only when the screen may have changed (`dirty`).
 /// - Never queued: a tick that comes while a capture is under way is
 ///   dropped.
-/// - A capture still under way when the next tick came (it took longer
-///   than its interval) doubles the interval, down to one capture a second.
-///   A main-thread read over `slowReadMs` is one step down only: to at most
-///   twice the base interval, never the floor. Each capture that keeps up
-///   brings the interval half of the way back.
+/// - A capture still under way when the next tick came (its own work took
+///   longer than its interval) doubles the interval, down to one capture a
+///   second. Its own work is the main-thread read and what the capture
+///   queue does with the frame; the time it waited for the main run loop to
+///   be about to wait (a navigation that keeps the main thread busy) is not
+///   the capture falling behind, and does not count. A main-thread read
+///   over `slowReadMs` is one step down only: to at most twice the base
+///   interval, never the floor. Each capture that keeps up brings the
+///   interval half of the way back.
 /// - The main-thread reads use at most `mainBudgetMs` of any rolling
 ///   second; past that, ticks are dropped until the bank refills. The bank
 ///   is the main thread's, so the recorders of a process share it
 ///   (`MainThreadBank.shared`).
 /// - Settle captures, at the next tick the time bank allows and whatever
-///   the interval: `typingPauseMs` after the last keystroke, and when
-///   `settle()` is asked for (a scroll that came to rest). The replay then
-///   shows the typed text and the final scroll position even at a low rate.
+///   the interval, but never sooner than `minIntervalMs` after the last
+///   capture start: `typingPauseMs` after the last keystroke, and when
+///   `settle()` is asked for (a scroll that came to rest, a screen that
+///   appeared, the keyboard done moving). The replay then shows the typed
+///   text, the final scroll position and the new screen even at a low rate.
 ///
 /// Times are milliseconds on one clock, passed in, so the rules can be
 /// tested on a fake one. Thread-safe.
@@ -58,9 +64,13 @@ final class CapturePacer {
         var clean: Int
         /// Captures a second, from the median time between capture starts.
         var medianRate: Double?
-        /// Average milliseconds per capture on the main thread, and in all.
+        /// Average milliseconds per capture on the main thread, and of its
+        /// own work in all (the read and the capture queue's part).
         var mainMs: Double
         var totalMs: Double
+        /// Average milliseconds a capture waited for the main run loop
+        /// before its read.
+        var waitMs: Double
         var intervalMs: Int64
     }
 
@@ -84,6 +94,7 @@ final class CapturePacer {
     private var clean = 0
     private var mainSum = 0.0
     private var totalSum = 0.0
+    private var waitSum = 0.0
 
     /// `bank`: the main thread's time bank; a pacer of its own by default
     /// (tests), `.shared` for the recorders of the app.
@@ -112,7 +123,10 @@ final class CapturePacer {
             settlePending = true
         }
         let settling = settlePending
-        if !settling {
+        if settling {
+            // Whatever the interval, but at most 5 a second.
+            if let last = lastStart, nowMs - last < CapturePacer.minIntervalMs { return .wait }
+        } else {
             if let last = lastStart, nowMs - last < interval { return .wait }
             guard dirty else {
                 clean += 1
@@ -138,24 +152,29 @@ final class CapturePacer {
         lastKeystroke = nowMs
     }
 
-    /// The screen came to rest (a scroll stopped): one capture at the next
-    /// tick the time bank allows.
+    /// The screen came to rest (a scroll stopped, a screen appeared, the
+    /// keyboard is done moving): one capture at the next tick the time bank
+    /// and the 5-a-second cap allow.
     func settle() {
         lock.lock(); defer { lock.unlock() }
         settlePending = true
     }
 
     /// The capture `tick` started is done: its main-thread read began at
-    /// `readAtMs` and took `mainMs`; from its start to its end it took
-    /// `totalMs`.
+    /// `readAtMs` and took `mainMs`; from the tick to its end it took
+    /// `totalMs`, the wait for the main run loop included.
     func finished(readAtMs: Int64, mainMs: Double, totalMs: Double) {
         lock.lock(); defer { lock.unlock() }
         underWay = false
         bank.add(atMs: readAtMs, ms: mainMs)
+        // Waiting for a busy main thread is not this capture being slow.
+        let waitedMs = Double(max(0, readAtMs - (lastStart ?? readAtMs)))
+        let ownMs = max(mainMs, totalMs - waitedMs)
         mainSum += mainMs
-        totalSum += totalMs
+        totalSum += ownMs
+        waitSum += waitedMs
         let slowStep = min(baseIntervalMs * 2, CapturePacer.maxIntervalMs)
-        if totalMs > Double(interval) {
+        if ownMs > Double(interval) {
             // Still under way when the next tick came: behind, and further
             // each time.
             interval = min(interval * 2, CapturePacer.maxIntervalMs)
@@ -181,7 +200,7 @@ final class CapturePacer {
         }
         let done = Double(max(captures - (underWay ? 1 : 0), 1))
         return Stats(captures: captures, dropped: dropped, clean: clean, medianRate: rate,
-                     mainMs: mainSum / done, totalMs: totalSum / done, intervalMs: interval)
+                     mainMs: mainSum / done, totalMs: totalSum / done, waitMs: waitSum / done, intervalMs: interval)
     }
 
     /// A new session counts from zero; the pace stays as it is.
@@ -194,6 +213,7 @@ final class CapturePacer {
         clean = 0
         mainSum = 0
         totalSum = 0
+        waitSum = 0
     }
 
     private func addGap(_ gap: Int64) {

@@ -242,12 +242,13 @@ this release.
   scroll or animation under way, a last capture that differed). At most 5
   captures a second (`fps` is held to 1–5, 5 by default, 0 or less is the
   default), never queued (a tick during a capture is dropped), half the rate
-  each time a capture is still under way at the next tick, down to one a
-  second, one step down (to half the rate, never the floor) for a
-  main-thread read over 8 ms, back step by step, and at most 100 ms of
-  main-thread reads in any second. A settle capture follows a typing pause
-  (300 ms) and a scroll coming to rest, so the replay shows the typed text
-  and where a list stopped even at a low rate. The read runs at the end
+  each time a capture's own work is still under way at the next tick, down
+  to one a second (waiting for a busy main thread does not count), one step
+  down (to half the rate, never the floor) for a main-thread read over 8 ms,
+  back step by step, and at most 100 ms of main-thread reads in any second.
+  A settle capture follows a typing pause (300 ms), a scroll coming to rest,
+  a screen appearing and the keyboard done moving, so the replay shows the
+  typed text, where a list stopped and the new screen even at a low rate. The read runs at the end
   of a run-loop pass, after Core Animation's commit; the rest runs off the
   main thread. Single-line labels are measured once per text and font.
   Session events carry `traceway.replay.capture_rate` (the median captures a

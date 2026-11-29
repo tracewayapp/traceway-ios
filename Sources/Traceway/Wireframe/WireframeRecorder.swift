@@ -616,6 +616,12 @@ final class WireframeRecorder: ReplaySource {
             tw_mark_screen_changed()
             self?.keyboardFrame = nil
         })
+        // The keyboard done moving changed the layout under it.
+        for name in [UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.screenChanged()
+            })
+        }
         // Typing: when it pauses, a settle capture shows what was typed.
         for name in [UITextField.textDidChangeNotification, UITextView.textDidChangeNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -667,6 +673,16 @@ final class WireframeRecorder: ReplaySource {
         let frame = value.cgRectValue
         let screen = capture?.screenWindow?.screen.bounds
         keyboardFrame = frame.isEmpty || (screen.map { frame.minY >= $0.maxY } ?? false) ? nil : frame
+    }
+
+    /// A screen appeared (a push, a pop, a presentation) or the keyboard is
+    /// done moving: a settle capture as soon as the main run loop is about
+    /// to wait, whatever the pace; the time bank and 5 a second still hold.
+    /// Main thread.
+    func screenChanged() {
+        tw_mark_screen_changed()
+        pacer.settle()
+        captureQueue.async { [weak self] in self?.captureTick() }
     }
 
     /// Captures a frame now, outside the pace, and returns once it is kept.
@@ -784,8 +800,8 @@ final class WireframeRecorder: ReplaySource {
     private func reportCaptureTime() {
         guard debug, captureCount > 0, captureCount % 100 == 0 else { return }
         let stats = pacer.stats
-        NSLog("[Traceway] wireframe capture takes %.2f ms on average on the main thread, %.2f ms in all, %.1f captures/s, %ld dropped",
-              captureSeconds / Double(captureCount) * 1000, stats.totalMs, stats.medianRate ?? 0, stats.dropped)
+        NSLog("[Traceway] wireframe capture takes %.2f ms on average on the main thread, %.2f ms in all, %.1f captures/s, %ld dropped, %.2f ms waiting for the main run loop",
+              captureSeconds / Double(captureCount) * 1000, stats.totalMs, stats.medianRate ?? 0, stats.dropped, stats.waitMs)
     }
 
     /// Feeds the touches of an event the app received to the recording, as

@@ -175,6 +175,32 @@ final class CapturePacerTests: XCTestCase {
         XCTAssertEqual(pacer.tick(nowMs: 1400, dirty: false), .clean, "one capture per settle")
     }
 
+    func testASettleKeepsTheCapOfFiveASecond() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertEqual(pacer.tick(nowMs: 0, dirty: true), .capture)
+        pacer.finished(readAtMs: 0, mainMs: 3, totalMs: 1200)
+        XCTAssertEqual(pacer.intervalMs, 400)
+        // A screen appeared at once: its capture comes whatever the
+        // interval, but not within 200 ms of the last one.
+        pacer.settle()
+        XCTAssertEqual(pacer.tick(nowMs: 120, dirty: true), .wait)
+        XCTAssertEqual(pacer.tick(nowMs: 200, dirty: true), .capture)
+    }
+
+    func testTheWaitForTheMainRunLoopIsReportedApartFromTheCapturesOwnWork() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertEqual(pacer.tick(nowMs: 0, dirty: true), .capture)
+        // Read 300 ms after the tick, 6 ms on the main thread, kept 4 ms later.
+        pacer.finished(readAtMs: 300, mainMs: 6, totalMs: 310)
+        XCTAssertEqual(pacer.stats.waitMs, 300)
+        XCTAssertEqual(pacer.stats.totalMs, 10)
+        XCTAssertEqual(pacer.intervalMs, 200, "kept up")
+        // Its own work behind is still behind.
+        XCTAssertEqual(pacer.tick(nowMs: 400, dirty: true), .capture)
+        pacer.finished(readAtMs: 400, mainMs: 6, totalMs: 260)
+        XCTAssertEqual(pacer.intervalMs, 400)
+    }
+
     func testTheRecordersOfAProcessShareTheMainThreadsTimeBank() {
         let bank = MainThreadBank()
         let first = CapturePacer(fps: 5, bank: bank)

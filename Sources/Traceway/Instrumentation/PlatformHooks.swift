@@ -230,6 +230,8 @@ final class PlatformHooks {
 
     func viewDidAppear(_ controller: UIViewController) {
         tw_mark_screen_changed()
+        // The new screen in the replay as soon as the main thread is free.
+        recorder?.screenChanged()
         guard let client = activeClient, client.options.captureNavigation,
               let path = PlatformHooks.screenPath(for: controller)
         else { return }

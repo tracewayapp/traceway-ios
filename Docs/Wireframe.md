@@ -49,13 +49,17 @@ subtrees) → CSS → diff → rrweb events
    capture, or a last capture that differed from the one before (so a scroll
    always ends with a capture of where it stopped). At most `fps` (1–5)
    captures a second, never queued: a tick while a capture is under way is
-   dropped. A capture still under way at the next tick doubles the interval,
-   down to 1 a second; a main-thread read over 8 ms is one step down only
-   (to at most twice the base interval, never the floor); each capture that
-   keeps up halves the way back. The reads may use at most 100 ms of any
-   second (the time bank). Settle captures come at the next tick the bank
-   allows, whatever the interval: 300 ms after the last keystroke, and when
-   the scroll views a capture saw moving have all come to rest. The read itself, steps 1 to 5, is the capture's one main-thread
+   dropped. A capture whose own work (the read and the capture queue's
+   part) is still under way at the next tick doubles the interval, down to
+   1 a second; the time a capture waits for a busy main thread to be about
+   to wait does not count. A main-thread read over 8 ms is one step down
+   only (to at most twice the base interval, never the floor); each capture
+   that keeps up halves the way back. The reads may use at most 100 ms of
+   any second (the time bank). Settle captures come at the next tick the
+   bank allows, whatever the interval but at most 5 a second: 300 ms after
+   the last keystroke, when the scroll views a capture saw moving have all
+   come to rest, and when a screen appears or the keyboard is done moving
+   (then at once, when the main run loop is next about to wait). The read itself, steps 1 to 5, is the capture's one main-thread
    part: it runs when the main run loop is about to wait, after the app's UI
    work and Core Animation's commit; keeping the frame runs on the capture
    queue, the diff and serialisation when a clip is assembled, on the
