@@ -103,8 +103,8 @@ final class UIKitVitalsHost: VitalsHost {
     fileprivate func tick(_ link: CADisplayLink) {
         let timestamp = link.timestamp
         if lastTimestamp > 0, lastTarget > lastTimestamp {
-            let intervalNs = Int64(((timestamp - lastTimestamp) * 1e9).rounded())
-            let budgetNs = Int64(((lastTarget - lastTimestamp) * 1e9).rounded())
+            let intervalNs = Int64(saturating: ((timestamp - lastTimestamp) * 1e9).rounded())
+            let budgetNs = Int64(saturating: ((lastTarget - lastTimestamp) * 1e9).rounded())
             vitals?.frame(FrameRules.classify(intervalNs: intervalNs, budgetNs: budgetNs))
         }
         lastTimestamp = timestamp

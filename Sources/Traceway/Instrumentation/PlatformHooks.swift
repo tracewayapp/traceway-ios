@@ -223,7 +223,7 @@ final class PlatformHooks {
         guard let window = WireframeRoots.screenWindow(of: windows) else { return nil }
         let size = window.bounds.size
         guard size.width > 0, size.height > 0 else { return nil }
-        return "\(Int(size.width.rounded()))x\(Int(size.height.rounded()))"
+        return "\(Int(saturating: Double(size.width).rounded()))x\(Int(saturating: Double(size.height).rounded()))"
     }
 
     private var lastScreen: (path: String, at: TimeInterval)?
@@ -321,7 +321,7 @@ final class TouchTracker {
                 guard let began = touches.removeValue(forKey: key) else { continue }
                 let tap = TapGesture.isTap(
                     dx: Double(point.x - began.start.x), dy: Double(point.y - began.start.y),
-                    durationMs: Int64(((touch.timestamp - began.time) * 1000).rounded())
+                    durationMs: millisecondsSaturating(touch.timestamp - began.time)
                 )
                 if tap { self.tap(at: point, in: window, view: touch.view, client: client) }
             case .cancelled:

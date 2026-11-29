@@ -108,8 +108,8 @@ enum DeviceInfoCollector {
             let screen = UIScreen.main
             let scale = screen.scale
             let bounds = screen.bounds
-            let width = Int((bounds.width * scale).rounded())
-            let height = Int((bounds.height * scale).rounded())
+            let width = Int(saturating: Double(bounds.width * scale).rounded())
+            let height = Int(saturating: Double(bounds.height * scale).rounded())
             let formFactor = UIDevice.current.userInterfaceIdiom == .pad ? "tablet" : "phone"
             return ("\(width)x\(height)", String(format: "%.1f", scale), formFactor)
         }

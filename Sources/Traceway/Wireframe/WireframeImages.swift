@@ -65,7 +65,7 @@ enum WireframeImageEncoding {
             w *= scale
             h *= scale
         }
-        return (max(1, Int(w.rounded())), max(1, Int(h.rounded())))
+        return (max(1, Int(saturating: w.rounded())), max(1, Int(saturating: h.rounded())))
     }
 
     /// PNG keeps see-through pixels: a picture with them is never a JPEG.
