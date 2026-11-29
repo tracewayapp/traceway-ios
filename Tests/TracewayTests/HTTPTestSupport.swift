@@ -57,6 +57,66 @@ final class FakeHTTP: HTTPTransport {
     }
 }
 
+/// A network that keeps a request without an answer for as long as a test
+/// needs: `handler` returns nil for it, and it ends (with no answer, as a
+/// request that timed out) only at `release`. Nothing here gives up after a
+/// time, so what a test sees of it does not depend on how fast the test
+/// runs. Thread-safe.
+final class HeldHTTP: HTTPTransport {
+    private let lock = NSLock()
+    private var seen: [FakeHTTP.Seen] = []
+    private var held: [(HTTPResult) -> Void] = []
+    private var _handler: (FakeHTTP.Seen) -> HTTPResult?
+
+    /// Keeps every request by default.
+    init(_ handler: @escaping (FakeHTTP.Seen) -> HTTPResult? = { _ in nil }) {
+        _handler = handler
+    }
+
+    var handler: (FakeHTTP.Seen) -> HTTPResult? {
+        get { lock.lock(); defer { lock.unlock() }; return _handler }
+        set { lock.lock(); _handler = newValue; lock.unlock() }
+    }
+
+    var requests: [FakeHTTP.Seen] {
+        lock.lock(); defer { lock.unlock() }
+        return seen
+    }
+
+    /// The requests kept without an answer.
+    var unanswered: Int {
+        lock.lock(); defer { lock.unlock() }
+        return held.count
+    }
+
+    /// Ends the requests kept so far with `result`.
+    func release(_ result: HTTPResult = .noAnswer) {
+        lock.lock()
+        let waiting = held
+        held = []
+        lock.unlock()
+        for completion in waiting { completion(result) }
+    }
+
+    func post(url: URL, headers: [String: String], body: Data, timeout: TimeInterval,
+              completion: @escaping (HTTPResult) -> Void) {
+        let request = FakeHTTP.Seen(url: url, headers: headers, body: body)
+        lock.lock()
+        seen.append(request)
+        let handler = _handler
+        lock.unlock()
+        DispatchQueue.global().async {
+            if let result = handler(request) {
+                completion(result)
+            } else {
+                self.lock.lock()
+                self.held.append(completion)
+                self.lock.unlock()
+            }
+        }
+    }
+}
+
 /// Time that moves only when a test moves it.
 final class ManualClock {
     /// 2026-01-01T12:00:00Z.

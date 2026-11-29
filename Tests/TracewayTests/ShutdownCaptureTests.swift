@@ -19,26 +19,32 @@ final class ShutdownCaptureTests: XCTestCase {
     /// clients that were shutting down went on capturing until their last
     /// flush was done.
     func testAShutdownStopsTheScreenCaptureWhileItsLastFlushRuns() throws {
-        // Every request takes 2 s: the last flush waits for the log export.
-        let slow = FakeHTTP { _ in
-            Thread.sleep(forTimeInterval: 2)
-            return HTTPResult(statusCode: 200)
-        }
         let recorder = WireframeRecorder(maxFrames: 50, fps: 5)
         #if canImport(UIKit)
         recorder.windows = { [] }
         #endif
+        // Whether the recorder ran each time the last flush sent the logs
+        // that end the session. Its order, not a time: the capture is
+        // stopped before the flush has anything on its way.
+        let ranDuringTheLastFlush = Locked<[Bool]>([])
+        let sessionEnd = Data("session.end".utf8)
+        let server = FakeHTTP { request in
+            if request.url.path == "/api/otel/v1/logs", request.plain.range(of: sessionEnd) != nil {
+                ranDuringTheLastFlush.withValue { $0.append(recorder.isRunning) }
+            }
+            return HTTPResult(statusCode: 200)
+        }
         var options = TracewayOptions(screenCapture: true, remoteConfig: false)
         options.exportDelayMs = 50
         let client = try TracewayClient.start(
             token: "token", baseUrl: "https://traceway.example.com", options: options,
-            overrides: TracewayTestOverrides(transport: slow, replaySource: recorder)
+            overrides: TracewayTestOverrides(transport: server, replaySource: recorder)
         )
         XCTAssertTrue(eventually { recorder.isRunning })
         Traceway.captureMessage("on its way when the app shuts down")
-        let stopping = Date()
-        DispatchQueue.global().async { client.shutdown() }
-        XCTAssertTrue(eventually(timeout: 1) { !recorder.isRunning }, "not when the flush is done")
-        XCTAssertLessThan(Date().timeIntervalSince(stopping), 1.5)
+        client.shutdown()
+        XCTAssertTrue(eventually { !ranDuringTheLastFlush.value.isEmpty }, "the last flush sent the session's end")
+        XCTAssertEqual(ranDuringTheLastFlush.value.filter { $0 }, [], "not when the flush is done")
+        XCTAssertFalse(recorder.isRunning)
     }
 }

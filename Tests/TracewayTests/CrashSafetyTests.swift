@@ -297,12 +297,13 @@ final class CrashSafetyTests: XCTestCase {
     // MARK: - Fault injection (§13.6)
 
     /// The network fails in every way: no answer, errors, garbage bodies,
-    /// absurd headers. Calls return, `flush` keeps to its time, and the
-    /// client goes on working once the server answers again.
+    /// absurd headers. Calls return, `flush` returns while a request still
+    /// has no answer, and the client goes on working once the server
+    /// answers again.
     func testANetworkThatFailsInEveryWayLeavesTheClientWorking() throws {
         let lock = NSLock()
         var calls = 0
-        let flaky = FakeHTTP { request in
+        let flaky = HeldHTTP { _ in
             lock.lock()
             calls += 1
             let n = calls
@@ -310,7 +311,8 @@ final class CrashSafetyTests: XCTestCase {
             switch n % 5 {
             case 0: return HTTPResult(statusCode: 503, headers: ["retry-after": "99999999999999999999"])
             case 1: return HTTPResult(statusCode: 200, body: Data((0..<64).map { UInt8($0 * 37 % 256) }))
-            case 2: return .noAnswer
+            // No answer, for as long as the test keeps it.
+            case 2: return nil
             case 3: return HTTPResult(statusCode: 429, headers: ["retry-after": "-1"])
             default: return HTTPResult(statusCode: 500, body: Data("{".utf8))
             }
@@ -319,11 +321,17 @@ final class CrashSafetyTests: XCTestCase {
                                transport: flaky, replay: FakeReplaySource())
         for i in 0..<20 { Traceway.captureMessage("while the network fails \(i)") }
         client.appPaused {}
-        let began = Date()
+        XCTAssertTrue(eventually { flaky.unanswered > 0 }, "a request waits for its answer")
         client.flush(timeout: 3)
-        XCTAssertLessThan(Date().timeIntervalSince(began), 10)
+        // Not a bound on the time it took, which a runner that stalls makes
+        // wrong: `flush` is back and the network still owes an answer, so it
+        // waited for its own limit (`testFlushAndShutdownWaitLimits`) and
+        // not for the network. A flush that waits for the network never
+        // gets here.
+        XCTAssertGreaterThan(flaky.unanswered, 0, "flush returned without the network's answer")
         XCTAssertNotNil(client.currentSessionId)
         flaky.handler = { _ in HTTPResult(statusCode: 200) }
+        flaky.release()
         client.shutdown()
         let next = try start()
         assertStillWorks(next, "after the network failed")

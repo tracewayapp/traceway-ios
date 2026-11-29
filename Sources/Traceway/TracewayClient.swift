@@ -1355,6 +1355,13 @@ public final class TracewayClient: @unchecked Sendable {
     /// for. The same on Android.
     static let mainThreadFlushLimit: TimeInterval = 2
 
+    /// How long a `flush` or `shutdown` asked to wait `timeout` seconds
+    /// (nil: until done) waits: that long, and never longer than
+    /// `mainThreadFlushLimit` on the main thread.
+    static func waitLimit(_ timeout: TimeInterval?, onMainThread: Bool) -> TimeInterval? {
+        onMainThread ? min(timeout ?? mainThreadFlushLimit, mainThreadFlushLimit) : timeout
+    }
+
     /// Sends everything that is ready now: queued records, replay clips and
     /// telemetry that failed earlier, waiting at most `timeout` seconds (10
     /// by default, as on Android; nil waits until done), and at most 2
@@ -1365,9 +1372,7 @@ public final class TracewayClient: @unchecked Sendable {
             flushSession {}
             return
         }
-        let limit = Thread.isMainThread
-            ? min(timeout ?? TracewayClient.mainThreadFlushLimit, TracewayClient.mainThreadFlushLimit)
-            : timeout
+        let limit = TracewayClient.waitLimit(timeout, onMainThread: Thread.isMainThread)
         let started = DispatchTime.now()
         awaitLogReads(timeout: min(0.5, max(0, limit ?? 0.5)))
         let done = DispatchSemaphore(value: 0)
@@ -1455,7 +1460,7 @@ public final class TracewayClient: @unchecked Sendable {
         shutdownLock.unlock()
         stopProcessCapture()
         if first { stop() }
-        awaitStopped(timeout: Thread.isMainThread ? TracewayClient.mainThreadFlushLimit : 10)
+        awaitStopped(timeout: TracewayClient.waitLimit(10, onMainThread: Thread.isMainThread) ?? 10)
     }
 
     /// Waits up to `timeout` seconds for a shutdown under way.

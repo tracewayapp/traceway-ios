@@ -538,14 +538,17 @@ final class AppExitsClientTests: XCTestCase {
     /// IOS2-7: a read that hangs holds an exception back half a second at
     /// most; it is recorded (and on disk) without the unread lines.
     func testAnExceptionIsRecordedWhenTheLogReadHangs() throws {
-        let source = SlowOSLogSource(delay: 5)
+        // A read that does not end before the test lets it.
+        let source = SlowOSLogSource(delay: nil)
         defer { source.release() }
         _ = try start(osLog: source)
         struct Declined: Error {}
-        let started = Date()
         Traceway.captureException(Declined())
-        XCTAssertTrue(eventually(timeout: 1.5) { !self.logs.events("exception").isEmpty })
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertTrue(eventually { !self.logs.events("exception").isEmpty })
+        // Not a bound on the time it took, which a runner that stalls makes
+        // wrong: the exception is there and no read has ended, so it did
+        // not wait for one.
+        XCTAssertEqual(source.ended, 0, "recorded while the read still hung")
     }
 
     func testReinitializedClientRequiresItsOwnStdoutOptIn() throws {
@@ -611,26 +614,40 @@ final class AppExitsClientTests: XCTestCase {
     }
 }
 
-/// A unified log whose reads take `delay` seconds, or until `release`.
+/// A unified log whose reads take `delay` seconds (nil: as long as the test
+/// wants), or until `release`.
 final class SlowOSLogSource: OSLogEntrySource {
     private let inner = FakeOSLogSource()
-    private let delay: TimeInterval
+    private let delay: TimeInterval?
     private let released = DispatchSemaphore(value: 0)
+    private let open = Locked(false)
+    private let done = Locked(0)
 
-    init(delay: TimeInterval) {
+    init(delay: TimeInterval?) {
         self.delay = delay
     }
 
     var reads: Int { inner.reads }
+    /// The reads that are over.
+    var ended: Int { done.value }
 
     func add(_ message: String, at date: Date) { inner.add(message, at: date) }
 
+    /// Ends the reads that wait, and no later one waits.
     func release() {
+        open.value = true
         for _ in 0..<8 { released.signal() }
     }
 
     func entries(since: Date, _ visit: (CapturedLogLine) -> Void) throws {
-        _ = released.wait(timeout: .now() + delay)
+        if !open.value {
+            if let delay = delay {
+                _ = released.wait(timeout: .now() + delay)
+            } else {
+                released.wait()
+            }
+        }
+        defer { done.withValue { $0 += 1 } }
         try inner.entries(since: since, visit)
     }
 }

@@ -99,6 +99,9 @@ final class FakeView {
 final class FakePath: SelectorPath {
     let views: [FakeView]
     private var infos: [ObjectIdentifier: ViewNodeInfo] = [:]
+    /// How many times a selector asked for a view's facts: once for each
+    /// test of a view against a part of the selector.
+    private(set) var lookups = 0
 
     init(_ leaf: FakeView) {
         var chain: [FakeView] = []
@@ -115,6 +118,7 @@ final class FakePath: SelectorPath {
     func children(of node: FakeView) -> [FakeView] { node.children }
 
     func info(_ node: FakeView) -> ViewNodeInfo {
+        lookups += 1
         if let cached = infos[ObjectIdentifier(node)] { return cached }
         let made = ViewNodeInfo(
             type: node.type,
@@ -349,10 +353,12 @@ final class ViewSelectorMatchingTests: XCTestCase {
         var leaf = screen()
         for _ in 0..<600 { leaf = leaf.add(FakeView("A")) }
         let path = FakePath(leaf)
-        let started = Date()
+        // Every view of the chain is tried as the last `A`, and for each all
+        // of its ancestors as `Z`: 180,000 tests without a budget. Counted,
+        // not timed: one match tests views 20,000 times at most.
         XCTAssertFalse(sel("A A A A A A A A A Z A", path))
+        XCTAssertLessThanOrEqual(path.lookups, 20_000, "the match stopped at its budget")
         XCTAssertTrue(sel(Array(repeating: "A", count: 18).joined(separator: " "), path))
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
 
     func testATapMatchesItsTargetOrAnAncestorNotADescendant() {
