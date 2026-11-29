@@ -424,6 +424,15 @@ this release.
   stopped when the read was done or half a second had passed), and what a
   streaming session recorded since its last replay segment, as
   `TracewayReplay.stop` does.
+- **A start while the device is locked**: when the system starts the app in
+  the background and its files cannot be read (Data Protection, or the first
+  start after a restart before the device was unlocked), what the last run
+  left stays for a start that can read it: its crash and hang records, its
+  queued batches and its buffer were deleted unread. The installation's state
+  is not replaced by a new one either (a new installation id, with the cached
+  config, the stored session and the exit ledger gone): that run keeps its
+  state in memory and counts no `app.user`. A file that still cannot be read a
+  week after it was written is given up.
 - **Crash safety**: coordinates and sizes that are not finite (a view under a
   transform that cannot be inverted) no longer trap; a MetricKit crash with a
   stack of hundreds of frames is read without recursion (it overflowed the

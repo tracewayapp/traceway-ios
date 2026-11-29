@@ -567,6 +567,71 @@ final class AppExitsClientTests: XCTestCase {
         XCTAssertEqual(source.ended, 0, "the read still hung")
     }
 
+    /// OTEL-1: the system starts the app in the background while the device
+    /// is locked and the app's files are protected: nothing the last run
+    /// left can be read. That start must not delete the crash it cannot
+    /// read, nor write a new installation over the state it cannot read;
+    /// the next start reports the crash as the installation it was.
+    /// (`chmod 000` stands in for the lock; root reads any file.)
+    func testAStartThatCannotReadItsFilesLeavesThemForOneThatCan() throws {
+        try XCTSkipIf(getuid() == 0, "root reads any file")
+        let state = stateDirectory()
+        let first = try start(TracewayOptions(remoteConfig: false), stateDirectory: state)
+        let installation = first.instanceId
+        first.shutdown()
+        let stateFile = state.appendingPathComponent("state.json")
+        XCTAssertEqual(try JSON.parse(Data(contentsOf: stateFile))["instanceUid"]?.string, installation)
+
+        // That run crashed.
+        let crashDir = CrashRecordStore.directory(base: try diagnostics(state))
+        try FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+        let crashFile = crashDir.appendingPathComponent("crash-1.tw")
+        try """
+        TRACEWAY_SIGNAL_V1
+        signal=11
+        time=\(Int64(Date().timeIntervalSince1970) - 600)
+        appVersion=1.4.0
+        ---FRAMES---
+        0x100123
+        """.write(to: crashFile, atomically: true, encoding: .utf8)
+        // And another before it hung until the system ended it.
+        try leaveFatalHang(in: diagnostics(state), startedAtMs: Clock.nowMs() - 3_600_000, blockedMs: 15_000)
+        let hangFile = try diagnostics(state).appendingPathComponent(AppHangMonitor.fileName)
+        let files = [stateFile, crashFile, hangFile]
+        func permit(_ mode: Int) {
+            for file in files {
+                try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+            }
+        }
+        addTeardownBlock { permit(0o600) }
+
+        // The start with the device locked. (With a host for its vitals, so
+        // its hang monitor runs and is told to stop, as in an app.)
+        permit(0o000)
+        let locked = try start(TracewayOptions(remoteConfig: false), stateDirectory: state,
+                               vitalsHost: FakeVitalsHost(), scheduler: ManualMetricsScheduler(nowMs: Clock.nowMs()))
+        Traceway.captureMessage("recorded while the files could not be read")
+        locked.flush(timeout: 5)
+        XCTAssertTrue(exceptions("Fatal Signal SIGSEGV (11)").isEmpty)
+        XCTAssertTrue(exceptions("AppHang").isEmpty)
+        locked.shutdown()
+        permit(0o600)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: crashFile.path), "the crash is left for a start that can read it")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: hangFile.path),
+                      "and so is the hang: this run's hang monitor does not clear it away")
+        XCTAssertEqual(try JSON.parse(Data(contentsOf: stateFile))["instanceUid"]?.string, installation,
+                       "the installation's state is not replaced by a new one")
+
+        // The next start, with the device unlocked.
+        let next = try start(TracewayOptions(remoteConfig: false), stateDirectory: state)
+        next.flush(timeout: 5)
+        XCTAssertEqual(next.instanceId, installation)
+        XCTAssertEqual(exceptions("Fatal Signal SIGSEGV (11)").count, 1, "reported once it could be read")
+        XCTAssertEqual(exceptions("AppHang").count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: crashFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hangFile.path))
+    }
+
     func testReinitializedClientRequiresItsOwnStdoutOptIn() throws {
         let first = try start(TracewayOptions(recordAllSessions: true, captureStdout: true))
         first.shutdown()

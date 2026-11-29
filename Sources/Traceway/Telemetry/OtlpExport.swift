@@ -302,8 +302,14 @@ final class Outbox {
         }
         let name = file.lastPathComponent
         let kind = name.contains(".traces.") ? "traces" : "logs"
-        guard let body = try? Data(contentsOf: file), let destination = destinations[kind] else {
+        guard let destination = destinations[kind] else {
             try? FileManager.default.removeItem(at: file)
+            sendNext(remaining.dropFirst())
+            return
+        }
+        guard let body = try? Data(contentsOf: file) else {
+            // It cannot be read now (the device is locked): it stays queued
+            // for a drain that can read it, until `prune` finds it too old.
             sendNext(remaining.dropFirst())
             return
         }

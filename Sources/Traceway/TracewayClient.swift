@@ -624,9 +624,12 @@ public final class TracewayClient: @unchecked Sendable {
         if diagnostics != nil {
             CrashReporter.discardUnscopedReports(support: supportDirectory(), state: stateDir)
         }
-        appHangs?.setDirectory(diagnostics)
         let crashes = reportEarlierRuns(diagnostics)
         let fatalHang = reportFatalHang(diagnostics)
+        // A hang the last run left that cannot be read now stays for a start
+        // that can: this run keeps its own hangs in memory, where it would
+        // write over that file and remove it.
+        appHangs?.setDirectory(AppHangMonitor.leftFatal(directory: diagnostics) ? nil : diagnostics)
         checkLastRunExit(stateDir, crashRecorded: crashes > 0 || fatalHang)
 
         if remoteConfigEnabled, let endpoints = endpoints {
