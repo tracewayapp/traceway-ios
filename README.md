@@ -464,8 +464,12 @@ ends. Records sent while a capture from the dashboard runs carry its id
   again only extends it.
 
 While a capture streams replay, the recording leaves as consecutive segments
-of up to 10 seconds that each start with a full snapshot. An exception during a streaming capture
-still gets a clip of its own.
+of 5 to 10 seconds that each start with a full snapshot. A window in which
+nothing was recorded (the screen at rest and untouched) uploads nothing: a
+still screen costs its first segment and then no data until it changes or is
+touched, and the segment after the pause starts with a full snapshot again,
+so it plays alone. An exception during a streaming capture still gets a clip
+of its own.
 
 ### Recording triggers
 
@@ -607,12 +611,16 @@ TracewayOptions(screenCapture: true)
 
 The replay is a wireframe only: no screenshot and no video of the screen is
 ever recorded. When something on screen may have changed, at most `fps` times
-a second (5 by default, at most 5) and less often when captures fall behind
-(at most 100 ms of the main thread in any second), the SDK walks the app's
+a second (5 by default, at most 5) and less often when captures fall behind,
+the SDK walks the app's
 windows at the end of a run-loop pass and turns what they show into HTML;
 the rest of the work runs off the main thread. A screen appearing, a pause in
 typing (300 ms) and a scroll coming to rest get a capture at once, whatever
-the pace. Views with their background
+the pace. The walks take at most 100 ms of the main thread a second: a walk
+starts only while those of the last second took less, one walk reads at most
+3,000 views (a larger screen is recorded cut off there), and a walk that
+still took longer is paid back before the next one, so a 300 ms walk is
+followed by none for three seconds. Views with their background
 colors, gradients, corners, borders, shadows, opacity, clipping, transforms
 and scroll positions; labels with their font size, weight, style and color,
 alignment, line breaking and rich text runs; buttons, text fields and text
@@ -625,8 +633,10 @@ What changes from one frame to the next becomes an rrweb mutation, so the
 dashboard replays the session with the same player as a browser session,
 taps and drags included. A frame is kept only when the screen changed.
 
-- **Small and cheap.** No screen pixels are read: a segment is a few
-  kilobytes of JSON, plus the pictures when they are included.
+- **Small and cheap.** No screen pixels are read: a clip or segment is JSON,
+  from a few kilobytes for a simple screen to tens of kilobytes for a busy
+  one (it opens with a full snapshot of the screen), gzipped for the upload,
+  plus the pictures when they are included.
 - **Not pixel-exact.** Text is drawn in the browser's system font, images are
   placeholders unless pictures are included, views that draw themselves
   (`draw(_:)`) are dashed outlines, and web views, maps, video, camera and
@@ -663,7 +673,11 @@ bitmap the view shows, downscaled to its displayed size (one pixel per
 point): an opaque picture as JPEG at quality 0.45, at most 384 pixels a
 side; one with see-through pixels always as PNG (a JPEG would replay it as a
 black or white box), at most 192 pixels a side; at most 48 KiB each (else
-tried once at half size, then dropped) and 4 MiB per session. A capture holds up
+tried once at half size, then dropped). A session encodes at most 4 MiB of
+pictures; past that, new ones stay placeholders. That is not a cap on what
+is uploaded: a picture is counted once, when it is encoded, and is sent
+again in every clip and segment that shows it, within the 128 KiB a clip
+allows and the 50 MiB a session uploads. A capture holds up
 to 128 pictures; a new one past that replaces the one shown longest ago. A picture
 seen for the first time is encoded off the main thread: the frame that first
 shows it has the placeholder, a later one the picture. Cells showing the same
@@ -875,7 +889,7 @@ Swift 6); `collection` must hold JSON values only.
 | `screenCapture` | `false` | Record a wireframe replay |
 | `replayImages` | `.always` | Most the replay may do with pictures: `.off`, `.wifi`, `.always` (see [Images](#images)) |
 | `fps` | `5` | Most wireframe captures per second (1–5; more is held to 5). The screen is captured only when it may have changed |
-| `maxBufferFrames` | `150` | Frames in the replay ring; the upper bound of every clip |
+| `maxBufferFrames` | `150` | Frames in the replay ring; the upper bound of every clip. A streamed segment is 5 to 10 seconds whatever it is, so with fewer than 25 frames a segment of a screen that keeps changing holds only the last of them |
 | `persistToDisk` | `true` | Keep state and undelivered telemetry on disk; record hard crashes |
 | `captureLogs` | `true` | Record log lines: `Traceway.log`, the unified log (iOS 15+), and `print` with `captureStdout` |
 | `captureNetwork` | `true` | Record URLSession requests |
@@ -1093,7 +1107,7 @@ and `screen.density`.
 The API has the names of the browser, Android and Flutter SDKs. Where iOS differs, it is for these reasons:
 
 - **Start**: `Traceway.initialize(token:baseUrl:options:)`, because Swift keeps `Traceway.init(…)` for initializers. The browser and Android call it `init`, Flutter `run`; `token` and `baseUrl` (Traceway Cloud by default) are named as on the other SDKs, and are parameters as on Flutter (the browser and Android take them in the options). It returns the `TracewayClient`, or nil when the settings are invalid (logged, not thrown); no token starts standalone.
-- **Frame rate**: at most 5 captures a second (`fps`, 5 by default, 1–5), and only when the screen may have changed, by the capture rules every Traceway mobile SDK follows. A screen appearing, a pause in typing and a scroll coming to rest get a capture at once, whatever the pace. The wireframe walk runs on the main thread, so its reads use at most 100 ms of it in any second.
+- **Frame rate**: at most 5 captures a second (`fps`, 5 by default, 1–5), and only when the screen may have changed, by the capture rules every Traceway mobile SDK follows. A screen appearing, a pause in typing and a scroll coming to rest get a capture at once, whatever the pace. The wireframe walk runs on the main thread, so the walks take at most 100 ms of it a second, and a walk that took longer is paid back before the next one (see [Wireframe](#wireframe)).
 - **Masks** belong to views: the `UIView.tracewayMask` property and the SwiftUI modifier `.tracewayMask(_:)`. The marker that needs no code is the `accessibilityIdentifier` (`traceway-mask`, `traceway-blank`), where the browser uses CSS classes, Android `android:tag` / `testTag` and Flutter a `ValueKey`; it works for UIKit views only. `TracewayMaskMode.blank(color:)` takes a `UIColor`.
 - **Seconds**: `flush(timeout:)` waits at most `timeout` seconds (`TimeInterval`, the Swift idiom; 10 by default, as on Android), where the browser, Android and Flutter take milliseconds. On the main thread it waits at most 2 seconds whatever the timeout, as on Android: a longer block is a hang the system may end the app for.
 - **Exit reasons** come from MetricKit and a next-launch heuristic, where Android reads `ApplicationExitInfo`: a crash MetricKit saw is a `NativeCrash` issue only when the signal handler did not record it, a watchdog termination is `WatchdogTermination` (Android's ANR is `ApplicationNotResponding`), and out-of-memory exits are a heuristic count (`app.oom`) because iOS reports none. MetricKit delivers at the next launch on iOS 15+ and up to a day later on iOS 14.
