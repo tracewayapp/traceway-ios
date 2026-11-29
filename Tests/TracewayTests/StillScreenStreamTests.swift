@@ -56,7 +56,7 @@ final class StillScreenStreamTests: XCTestCase {
 
     /// The end of a segment window: the controller cuts what it has.
     private func cut(_ c: ReplayController) {
-        queue.sync { c.onPaused() }
+        queue.sync { c.cutSegmentForTesting() }
         XCTAssertTrue(completes { done in self.queue.async { c.drain(done) } })
     }
 
@@ -116,6 +116,42 @@ final class StillScreenStreamTests: XCTestCase {
         // At rest again: nothing more.
         clock.advance(10_000)
         cut(c)
+        XCTAssertEqual(uploaded().count, 2)
+    }
+
+    /// The app going to the background is something the replay has to show,
+    /// also when nothing had changed since the last segment.
+    func testLeavingAStillScreenUploadsTheSegmentThatShowsTheAppAway() throws {
+        let clock = ManualClock()
+        let recorder = recorder(clock)
+        let c = controller(clock)
+        queue.sync {
+            c.attach(recorder)
+            c.apply(.stream, maxAgeMs: 600_000)
+        }
+        // The recorder's first frame, as it starts.
+        recorder.push(frame("Orders", clock))
+        for _ in 1...2 {
+            clock.advance(10_000)
+            cut(c)
+        }
+        XCTAssertEqual(uploaded().count, 1)
+        let quietUntil = clock.now()
+        clock.advance(4000)
+        queue.sync { c.onPaused() }
+        XCTAssertTrue(completes { done in self.queue.async { c.drain(done) } })
+        let segments = uploaded()
+        XCTAssertEqual(segments.count, 2, "the first segment, and the one that ends with the app away")
+        let last = try XCTUnwrap(segments.last)
+        XCTAssertEqual(last["startedAt"]?.string, ISO8601.format(millis: quietUntil))
+        let events = try XCTUnwrap(last["events"]?.array)
+        // It opens with the screen the app was left on and ends away.
+        XCTAssertEqual(replay(Array(events.prefix(2))).byId[screenNodeId]?.texts(), ["Orders"])
+        XCTAssertEqual(replay(events).byId[screenNodeId]?.texts(), ["App in the background"])
+        // Away, and told so once more (the recorder's own observer): nothing more.
+        clock.advance(10_000)
+        queue.sync { c.onPaused() }
+        XCTAssertTrue(completes { done in self.queue.async { c.drain(done) } })
         XCTAssertEqual(uploaded().count, 2)
     }
 

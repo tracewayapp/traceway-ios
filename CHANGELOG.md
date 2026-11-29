@@ -401,7 +401,10 @@ this release.
   and attribute changes ask for a poll twice a minute at most.
 - **A screen at rest uploads nothing while streaming**: a streamed segment is
   uploaded only when something was recorded in its window (a change on
-  screen, a touch); the segment after a pause starts with a full snapshot.
+  screen, a touch, the app leaving); the segment after a pause starts with a
+  full snapshot. The app going to the background from a screen at rest
+  uploads the segment that shows it away: it uploaded nothing, and a replay
+  never showed that the app had left.
   A segment is 5 to 10 seconds whatever `maxBufferFrames` is.
 - **The main thread's time bank carries an overdraw**: a walk that takes
   longer than 100 ms is paid back before the next one (a 300 ms walk is

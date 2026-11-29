@@ -272,12 +272,15 @@ final class WireframeRecorder: ReplaySource {
         pushBlankLocked()
     }
 
-    private func pushBlankLocked() {
-        guard let last = frames.last, last.screen != nil else { return }
+    /// True when a blank frame was added: none is while one is the last.
+    @discardableResult
+    private func pushBlankLocked() -> Bool {
+        guard let last = frames.last, last.screen != nil else { return false }
         frames.append(WireframeFrame(
             screen: nil, width: last.width, height: last.height, timestampMs: now(), href: last.href
         ))
         if frames.count > maxFrames { frames.removeFirst(frames.count - maxFrames) }
+        return true
     }
 
     // MARK: - Pointers
@@ -341,11 +344,25 @@ final class WireframeRecorder: ReplaySource {
         }
     }
 
+    /// A frame in the window is a change of the screen or, without a
+    /// screen, the app leaving: a replay has to show that it left, also
+    /// when the screen it left was at rest.
     func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard sinceMs < untilMs else { return false }
-        return frames.contains { $0.screen != nil && $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
+        return frames.contains { $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
             || pointers.contains { $0.timestampMs >= sinceMs && $0.timestampMs < untilMs }
+    }
+
+    /// True when the away frame carries this millisecond: pushed by this
+    /// call, or just before it by the recorder's own observer of the
+    /// background, which may hear of it first.
+    @discardableResult
+    func appLeft() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if pushBlankLocked() { return true }
+        guard let last = frames.last, last.screen == nil else { return false }
+        return last.timestampMs >= now()
     }
 
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload? {

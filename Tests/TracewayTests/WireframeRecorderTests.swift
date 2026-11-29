@@ -327,6 +327,35 @@ final class WireframeRecorderTests: XCTestCase {
         XCTAssertEqual(r.bufferedFrameCount, 5)
     }
 
+    func testTheAppLeavingAScreenAtRestIsActivity() {
+        let r = recorder()
+        r.push(frame(screen(["home"])))
+        clock += 10_000
+        let rest = clock
+        clock += 5000
+        // The frame showing is the one carried over: nothing to upload.
+        XCTAssertFalse(r.hasActivity(sinceMs: rest, untilMs: clock))
+        r.appLeft()
+        clock += 100
+        // The app left: the segment cut on the way out shows it.
+        XCTAssertTrue(r.hasActivity(sinceMs: rest, untilMs: clock))
+        let clip = r.captureRecording(clipId: "c", sinceMs: rest, untilMs: clock)!
+        let mirror = Mirror()
+        mirror.play(clip.events)
+        XCTAssertEqual(mirror.screen.texts(), ["App in the background"])
+        // Away, nothing more happens, and being told again adds nothing.
+        let away = clock
+        XCTAssertFalse(r.appLeft())
+        clock += 10_000
+        XCTAssertFalse(r.hasActivity(sinceMs: away, untilMs: clock))
+        // The recorder's own observer heard of the background first, in the same millisecond: the frame is
+        // stamped now, so the segment cut on the way out has to end after it.
+        r.push(frame(screen(["back"])))
+        clock += 5000
+        r.pushBlank()
+        XCTAssertTrue(r.appLeft())
+    }
+
     func testAClipStartsAtTheFirstFrameInsideItsWindow() {
         let r = recorder()
         XCTAssertFalse(r.hasFrames(sinceMs: nil, untilMs: nil))

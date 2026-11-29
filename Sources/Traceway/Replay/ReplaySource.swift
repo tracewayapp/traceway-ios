@@ -42,10 +42,20 @@ protocol ReplaySource: AnyObject {
     func hasFrames(sinceMs: Int64?, untilMs: Int64?) -> Bool
 
     /// Whether anything was recorded at or after `sinceMs` and before
-    /// `untilMs`: a frame that showed a change, or a touch. False for a
-    /// screen at rest, whose only frame is the one carried over from
-    /// before; a streamed segment of it would repeat what was uploaded.
+    /// `untilMs`: a frame that showed a change, the app leaving, or a
+    /// touch. False for a screen at rest, whose only frame is the one
+    /// carried over from before; a streamed segment of it would repeat
+    /// what was uploaded.
     func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool
+
+    /// The app left the foreground: nothing is on screen from now on. Told
+    /// before the segment cut on the way out, so that segment ends with
+    /// the app away whichever of the two hears of the background first.
+    /// True when what recorded it is stamped this millisecond, by this
+    /// call or just before it; false when it was recorded earlier, or the
+    /// source records no such thing.
+    @discardableResult
+    func appLeft() -> Bool
 
     /// Makes one clip of what was on screen at or after `sinceMs` and before
     /// `untilMs` (now when nil). The frames are chosen when this is called.
@@ -70,6 +80,8 @@ protocol ReplaySource: AnyObject {
 
 extension ReplaySource {
     func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool { hasFrames(sinceMs: sinceMs, untilMs: untilMs) }
+    @discardableResult
+    func appLeft() -> Bool { false }
     func rasterCuts(sinceMs: Int64, untilMs: Int64) -> [Int64] { [] }
     var captureStats: CapturePacer.Stats? { nil }
     func resetCaptureStats() {}
