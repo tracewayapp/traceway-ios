@@ -13,8 +13,10 @@ final class OutboxTests: XCTestCase {
         ]
     }
 
-    private func outbox(_ dir: URL?, _ http: FakeHTTP, token: String = "test-token", claim: Bool = true) -> Outbox {
-        let outbox = Outbox(directory: dir, destinations: destinations(token), transport: http)
+    private func outbox(_ dir: URL?, _ http: FakeHTTP, token: String = "test-token", claim: Bool = true,
+                        clock: ManualClock? = nil) -> Outbox {
+        let outbox = Outbox(directory: dir, destinations: destinations(token), transport: http,
+                            now: clock?.now ?? Outbox.monotonicMs)
         if claim { outbox.claim() }
         addTeardownBlock { outbox.dispose() }
         return outbox
@@ -71,19 +73,26 @@ final class OutboxTests: XCTestCase {
     func testATransientFailureKeepsTheBatchAndStopsTheDrain() {
         let dir = scratchDirectory(self)
         let http = FakeHTTP { _ in HTTPResult(statusCode: 503) }
-        let outbox = outbox(dir, http)
+        let clock = ManualClock()
+        let outbox = outbox(dir, http, clock: clock)
         outbox.add(kind: "logs", body: Data("one".utf8), gzipped: false)
         outbox.add(kind: "logs", body: Data("two".utf8), gzipped: false)
         XCTAssertTrue(drained(outbox))
         // Stops at the first failure: the server is not reachable.
         XCTAssertEqual(http.requests.count, 1)
         XCTAssertEqual(outbox.pendingCount, 2)
-        // It backs off instead of trying again at once.
+        // It backs off instead of trying again at once, whoever asks.
         Thread.sleep(forTimeInterval: 0.3)
         XCTAssertEqual(http.requests.count, 1)
         http.handler = { _ in HTTPResult(statusCode: 200) }
+        clock.advance(9000)
         XCTAssertTrue(drained(outbox))
-        XCTAssertEqual(bodies(Array(http.requests.dropFirst())), ["one", "two"])
+        XCTAssertEqual(http.requests.count, 1, "9 s into a backoff of 10")
+        // Once the backoff is over: the batch that has not failed, then
+        // the one that did.
+        clock.advance(1000)
+        XCTAssertTrue(drained(outbox))
+        XCTAssertEqual(bodies(Array(http.requests.dropFirst())), ["two", "one"])
         XCTAssertEqual(outbox.pendingCount, 0)
     }
 

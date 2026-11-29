@@ -23,6 +23,14 @@ let liveRetryDelaysMs: [Int] = [200, 1000]
 /// returns to the foreground, on the next failed export. Bounded in count
 /// and age so an unreachable server cannot fill the device. One outbox per
 /// set of destinations, in its own directory.
+///
+/// While the server fails (no answer, 408, 429, 5xx) the outbox backs off:
+/// 10 s after the first failure, twice as long after each next one, up to
+/// 5 minutes, or as long as `Retry-After` asks. Whatever asks for a drain
+/// meanwhile (a captured issue, the foreground, a flush) sends nothing. A
+/// drain sends the batches that never failed first, oldest first, and a
+/// batch that failed only once its own backoff is over, so one batch the
+/// server cannot take does not hold the batches queued after it.
 final class Outbox {
     static let maxBatches = 200
     static let maxAge: TimeInterval = 24 * 60 * 60
@@ -36,19 +44,30 @@ final class Outbox {
     private var sequence = 0
     private var claimed = false
     private var timer: DispatchWorkItem?
+    private var timerAtMs: Int64 = 0
     private var draining = false
     private var drainWaiters: [() -> Void] = []
+    /// Failures in a row, of any batch: the server's backoff.
     private var attempts = 0
+    /// Nothing is sent before this (monotonic ms).
+    private var pausedUntilMs: Int64 = 0
+    /// The batches that failed, by file name: how often, and when each may
+    /// be tried again. In memory: a new run tries every batch once more.
+    private var failed: [String: (attempts: Int, notBeforeMs: Int64)] = [:]
     private var disposed = false
+    private let now: () -> Int64
 
     /// Identifies where this outbox sends, credentials included: batches
     /// queued for other destinations are dropped, never sent here.
     let destinationKey: String
 
-    init(directory: URL?, destinations: [String: OtlpDestination], transport: HTTPTransport) {
+    /// `now`: a monotonic clock in milliseconds.
+    init(directory: URL?, destinations: [String: OtlpDestination], transport: HTTPTransport,
+         now: @escaping () -> Int64 = Outbox.monotonicMs) {
         self.directory = directory
         self.destinations = destinations
         self.transport = transport
+        self.now = now
         var parts: [String] = []
         for (kind, destination) in destinations.sorted(by: { $0.key < $1.key }) {
             parts.append(kind)
@@ -81,9 +100,15 @@ final class Outbox {
         }
     }
 
+    static func monotonicMs() -> Int64 {
+        Int64(clamping: DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    }
+
     /// Queues one request body; returns false when it could not be stored.
+    /// `retryAfterMs`: how long the server asked to be left alone when it
+    /// turned the batch away.
     @discardableResult
-    func add(kind: String, body: Data, gzipped: Bool) -> Bool {
+    func add(kind: String, body: Data, gzipped: Bool, retryAfterMs: Int64? = nil) -> Bool {
         queue.sync {
             guard claimed, !disposed, let dir = directory, !body.isEmpty,
                   body.count <= Outbox.maxBatchBytes, destinations[kind] != nil
@@ -101,7 +126,10 @@ final class Outbox {
                 return false
             }
             prune()
-            scheduleLocked(afterMs: backoffMs())
+            if let retryAfterMs = retryAfterMs, retryAfterMs > 0 {
+                pausedUntilMs = max(pausedUntilMs, Int64.saturatingSum(now(), retryAfterMs))
+            }
+            scheduleLocked(afterMs: max(Outbox.firstDrainDelayMs, waitMs()))
             return true
         }
     }
@@ -154,19 +182,35 @@ final class Outbox {
 
     // MARK: - On the outbox queue
 
-    private func backoffMs() -> Int {
-        min(300_000, 5000 * (1 << min(attempts, 6)))
+    /// A batch added after a failed live export waits this long for the
+    /// first drain.
+    static let firstDrainDelayMs = 5000
+    static let maxBackoffMs = 300_000
+
+    /// The wait after `failures` failures in a row: 10 s, 20 s, ... 5 min.
+    static func backoffMs(failures: Int) -> Int {
+        min(maxBackoffMs, 5000 * (1 << min(max(failures, 0), 6)))
     }
 
+    /// Milliseconds until the server's backoff is over; 0 when it is.
+    private func waitMs() -> Int {
+        Int(clamping: max(0, pausedUntilMs - now()))
+    }
+
+    /// One timer: a drain asked for sooner than the one waiting replaces it.
     private func scheduleLocked(afterMs delay: Int) {
-        guard !disposed, directory != nil, timer == nil else { return }
+        guard !disposed, directory != nil else { return }
+        let at = Int64.saturatingSum(now(), Int64(max(0, delay)))
+        if timer != nil, timerAtMs <= at { return }
+        timer?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.timer = nil
             self.drainLocked()
         }
         timer = work
-        queue.asyncAfter(deadline: .now() + .milliseconds(delay), execute: work)
+        timerAtMs = at
+        queue.asyncAfter(deadline: .now() + .milliseconds(max(0, delay)), execute: work)
     }
 
     private func files() -> [URL] {
@@ -211,15 +255,41 @@ final class Outbox {
             finishDrain()
             return
         }
+        let nowMs = now()
+        guard nowMs >= pausedUntilMs else {
+            // The server is failing: whoever asked, nothing is sent before
+            // the backoff is over. The timer drains then.
+            finishDrain()
+            scheduleLocked(afterMs: waitMs())
+            return
+        }
         draining = true
         prune()
-        sendNext(files()[...])
+        let queued = files()
+        let names = Set(queued.map { $0.lastPathComponent })
+        failed = failed.filter { names.contains($0.key) }
+        // Batches that never failed first, oldest first; then those that
+        // failed least. One whose own backoff is not over waits.
+        let due = queued
+            .filter { (failed[$0.lastPathComponent]?.notBeforeMs ?? 0) <= nowMs }
+            .sorted {
+                let a = failed[$0.lastPathComponent]?.attempts ?? 0, b = failed[$1.lastPathComponent]?.attempts ?? 0
+                return a != b ? a < b : $0.lastPathComponent < $1.lastPathComponent
+            }
+        sendNext(due[...])
+    }
+
+    /// The drain is over with batches left that wait for their own backoff:
+    /// a timer sends them when the first of them is due.
+    private func scheduleWaiting() {
+        guard let next = failed.values.map({ $0.notBeforeMs }).min() else { return }
+        scheduleLocked(afterMs: Int(clamping: max(1000, next - now())))
     }
 
     private func sendNext(_ remaining: ArraySlice<URL>) {
         guard !disposed, let file = remaining.first else {
-            attempts = 0
             finishDrain()
+            scheduleWaiting()
             return
         }
         let name = file.lastPathComponent
@@ -236,12 +306,23 @@ final class Outbox {
             guard let self = self else { return }
             self.queue.async {
                 if result.isTransientFailure {
+                    // The server may be down, or it cannot take this batch:
+                    // the drain stops and backs off either way, and the
+                    // next one starts with the batches that have not failed.
                     self.attempts += 1
+                    let nowMs = self.now()
+                    let times = (self.failed[name]?.attempts ?? 0) + 1
+                    self.failed[name] = (times, Int64.saturatingSum(nowMs, Int64(Outbox.backoffMs(failures: times))))
+                    let wait = max(Int64(Outbox.backoffMs(failures: self.attempts)), result.retryAfterMs ?? 0)
+                    self.pausedUntilMs = Int64.saturatingSum(nowMs, wait)
                     self.finishDrain()
-                    self.scheduleLocked(afterMs: self.backoffMs())
+                    self.scheduleLocked(afterMs: self.waitMs())
                     return
                 }
-                // Delivered, or rejected for good: either way it is done.
+                // Delivered, or rejected for good: either way it is done,
+                // and the server answers.
+                self.attempts = 0
+                self.failed[name] = nil
                 try? FileManager.default.removeItem(at: file)
                 self.sendNext(remaining.dropFirst())
             }
@@ -260,7 +341,7 @@ func excludeFromBackup(_ url: URL) {
 
 /// The `HTTPClient` the official exporters send through. A request that
 /// fails for a reason that may pass is tried again after `liveRetryDelaysMs`
-/// and then queued in the outbox, which counts as delivered for the
+/// (not when the server throttles it) and then queued in the outbox, which counts as delivered for the
 /// exporter: the batch is durable and leaves later. A request the server
 /// rejects for good is reported as a failure and dropped.
 final class OutboxHTTPClient: HTTPClient, @unchecked Sendable {
@@ -305,14 +386,17 @@ final class OutboxHTTPClient: HTTPClient, @unchecked Sendable {
                 completion(.failure(ConfigurationError(description: "HTTP \(result.statusCode)")))
                 return
             }
-            if retry < liveRetryDelaysMs.count {
+            // Throttled (429, or any answer with Retry-After): asking again
+            // at once is what the server said not to do.
+            let throttled = result.statusCode == 429 || result.retryAfterMs != nil
+            if retry < liveRetryDelaysMs.count, !throttled {
                 retryQueue.asyncAfter(deadline: .now() + .milliseconds(liveRetryDelaysMs[retry])) {
                     self.attempt(url: url, headers: headers, body: body, gzipped: gzipped,
                                  retry: retry + 1, completion: completion)
                 }
                 return
             }
-            if outbox?.add(kind: kind, body: body, gzipped: gzipped) == true {
+            if outbox?.add(kind: kind, body: body, gzipped: gzipped, retryAfterMs: result.retryAfterMs) == true {
                 Log.debug("\(kind) export queued for later (HTTP \(result.statusCode))")
                 completion(Self.response(url, 202))
             } else {

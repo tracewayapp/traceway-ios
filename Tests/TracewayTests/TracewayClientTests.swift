@@ -963,7 +963,8 @@ final class TracewayClientTests: XCTestCase {
         let flaky = FlakyTransport()
         let destination = OtlpDestination(url: URL(string: "https://traceway.example.com/api/otel/v1/logs")!,
                                           headers: ["Authorization": "Bearer t"])
-        let outbox = Outbox(directory: dir, destinations: ["logs": destination], transport: flaky)
+        let clock = ManualClock()
+        let outbox = Outbox(directory: dir, destinations: ["logs": destination], transport: flaky, now: clock.now)
         outbox.claim()
         XCTAssertTrue(outbox.add(kind: "logs", body: Data([1, 2, 3]), gzipped: true))
         XCTAssertFalse(outbox.add(kind: "metrics", body: Data([1]), gzipped: false), "unknown kinds are refused")
@@ -973,6 +974,8 @@ final class TracewayClientTests: XCTestCase {
         wait(for: [first], timeout: 5)
         XCTAssertEqual(outbox.pendingCount, 1)
         flaky.status = 200
+        // Later: once the backoff of the failure is over.
+        clock.advance(10_000)
         let second = expectation(description: "second drain")
         outbox.drain { second.fulfill() }
         wait(for: [second], timeout: 5)

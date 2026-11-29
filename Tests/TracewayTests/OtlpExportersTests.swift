@@ -46,7 +46,8 @@ final class OtlpExportersTests: XCTestCase {
 
     func testAPassingFailureIsRetriedBeforeTheBatchIsQueued() {
         let dir = scratchDirectory(self)
-        let http = FakeHTTP.sequence(503, 429)
+        // (Not a 429: a throttled export is not tried again at once.)
+        let http = FakeHTTP.sequence(503, 502)
         let exporter = makeLogExporter(logs, outbox: outbox(dir, http), transport: http)
         let started = Date()
         XCTAssertEqual(exporter.export(logRecords: [logRecord("retried")], explicitTimeout: nil), .success)
