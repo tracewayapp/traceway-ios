@@ -145,6 +145,16 @@ final class CapturePacer {
         return .capture
     }
 
+    /// The recorder stopped: a capture `tick` started whose read went with
+    /// the recorder (its request is dropped when the recorder stops) is no
+    /// longer under way, so the recorder captures at its pace when it starts
+    /// again instead of finding every tick `.busy`. A read that was already
+    /// under way still calls `finished`, and its time counts as before.
+    func abandon() {
+        lock.lock(); defer { lock.unlock() }
+        underWay = false
+    }
+
     /// A key was typed at `nowMs`: when typing pauses for `typingPauseMs`,
     /// a settle capture follows.
     func typed(atMs nowMs: Int64) {

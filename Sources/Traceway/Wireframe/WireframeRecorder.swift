@@ -213,6 +213,11 @@ final class WireframeRecorder: ReplaySource {
         }
         running = false
         lock.unlock()
+        // A capture the clock asked for and the main thread has not read
+        // goes with the recorder (`stopOnMain` drops its request): the pacer
+        // must not wait for it, or a recorder started again (the replay
+        // turned off and on) never captures at its pace again.
+        pacer.abandon()
         #if canImport(UIKit)
         onMain { self.stopOnMain() }
         #endif
