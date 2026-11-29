@@ -1172,6 +1172,32 @@ extension CrashSafetyTests {
         XCTAssertEqual(fake.ended.count, 1, "ended once")
     }
 
+    /// The app goes to the background, comes back and goes again while the
+    /// flush of the first trip still runs. Each flush has a background task
+    /// of its own: sharing the first one's, the second flush was left
+    /// without a task when the first one ended it, and the system suspends
+    /// an app that has none.
+    func testASecondTripToTheBackgroundHasATaskOfItsOwn() throws {
+        let fake = FakeBackgroundTasks()
+        let saved = PlatformHooks.backgroundTasks
+        PlatformHooks.backgroundTasks = fake
+        defer { PlatformHooks.backgroundTasks = saved }
+        let client = try start(TracewayOptions(captureMetrics: false))
+        PlatformHooks.install(client)
+        // Out, back and out again: the first trip's task is still open, for
+        // its flush ends it on the main thread, which is busy here.
+        let center = NotificationCenter.default
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(spin { fake.begun == 2 }, "a task for each trip: \(fake.begun)")
+        XCTAssertTrue(spin { fake.ended.count == 2 }, "each ended when its flush was done: \(fake.ended)")
+        XCTAssertEqual(Set(fake.ended.map { $0.rawValue }).count, fake.ended.count, "each ended once")
+        PlatformHooks.uninstall(for: ObjectIdentifier(client))
+        for expire in fake.expirations { expire() }
+        XCTAssertEqual(fake.ended.count, 2, "and not again when its time runs out")
+    }
+
     /// IOS-9: device information read off the main thread while the main
     /// thread waits for it (an app that starts SDKs in parallel).
     func testDeviceInformationOffTheMainThreadNeverWaitsForIt() {

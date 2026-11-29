@@ -117,6 +117,35 @@ final class UIKitTapPathTests: WireframeViewTestCase {
         XCTAssertEqual(view.hitTests, 1, "one hit test more per tap")
         XCTAssertEqual(view.withoutTheEvent, 0, "hit tests that did not get the tap's event")
     }
+
+    /// The same for `TracewayReplay`, which names every tap for `onTap`
+    /// (the React Native SDK listens there): the view under the finger is
+    /// found with the tap's event, never with nil in its place.
+    func testTheReplayEnginesTapIsHitTestedWithTheTapsEvent() throws {
+        TracewayClient.resetForTesting()
+        ReplayEngine.resetForTesting()
+        defer { ReplayEngine.resetForTesting() }
+        let view = EventRecordingView(frame: CGRect(x: 20, y: 100, width: 200, height: 80))
+        show(view)
+        // The engine with the recorder itself, so it is given the app's
+        // events; nothing is uploaded or kept on disk.
+        XCTAssertNotNil(ReplayEngine.start(
+            options: TracewayReplayOptions(token: "token", baseUrl: "https://traceway.example.com", persistToDisk: false),
+            overrides: ReplayEngine.Overrides(transport: FakeHTTP())
+        ))
+        var taps: [TracewayTap] = []
+        TracewayReplay.onTap = { taps.append($0) }
+        let events = try XCTUnwrap(AppEventHooks.replay, "the engine is given the app's events")
+        let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: window)
+        let touch = FakeTouch(window: window, at: point)
+        for phase in [UITouch.Phase.began, .ended] {
+            touch.fakePhase = phase
+            events.sendEvent(FakeEvent([touch]))
+        }
+        XCTAssertEqual(taps.count, 1, "the tap was reported")
+        XCTAssertEqual(view.hitTests, 1, "one hit test more per tap")
+        XCTAssertEqual(view.withoutTheEvent, 0, "hit tests that did not get the tap's event")
+    }
 }
 
 /// Counts its hit tests, and those made without `expected`.

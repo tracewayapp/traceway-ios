@@ -517,6 +517,34 @@ final class WireframeRecorderTests: XCTestCase {
         XCTAssertEqual(touches.map { $0["type"]!.int! }, [7, 9, 2])
         XCTAssertTrue(touches.allSatisfy { $0["x"]?.int == 30 && $0["y"]?.int == 40 }, "\(touches)")
     }
+
+    /// Two scenes side by side on an iPad: the frames show the windows of
+    /// one. A touch in a window they do not show is not drawn over them.
+    func testTouchesInAWindowThatIsNotRecordedAreNotRecorded() {
+        let r = recorder()
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let recorded = UIWindow(frame: bounds)
+        let other = UIWindow(frame: bounds)
+        r.windows = { [recorded] }
+        r.start()
+        defer { r.stop() }
+        let start = clock
+        r.push(frame(screen(["a"])))
+        let onRecorded = FakeTouch(window: recorded, at: CGPoint(x: 30, y: 40))
+        let onOther = FakeTouch(window: other, at: CGPoint(x: 200, y: 700))
+        for phase in [UITouch.Phase.began, .ended] {
+            onRecorded.fakePhase = phase
+            onOther.fakePhase = phase
+            r.handle(FakeEvent([onRecorded, onOther]))
+            clock += 10
+        }
+        let events = r.captureRecording(clipId: "c", sinceMs: start, untilMs: clock + 1)!.events
+        let touches = events.filter { $0["data"]?["source"]?.int == 2 }.map { $0["data"]! }
+        // The tap in the recorded window: down, up and its click. Nothing
+        // of the one beside it.
+        XCTAssertEqual(touches.map { $0["type"]!.int! }, [7, 9, 2])
+        XCTAssertTrue(touches.allSatisfy { $0["x"]?.int == 30 && $0["y"]?.int == 40 }, "\(touches)")
+    }
     #endif
 
     func testMaskAllInputsIsOnByDefault() {

@@ -4,6 +4,10 @@ import UIKit
 import XCTest
 @testable import Traceway
 
+/// Stands in for a SwiftUI hosting view where a test moves its text by
+/// hand: the capture knows one by its class name.
+final class MovingTextHostingView: UIView {}
+
 /// The wireframe of SwiftUI screens, topics 41 to 48 of CONTRACT §10 (the
 /// declarative ones, mirrored by Android's `ComposeWireframeTest`).
 ///
@@ -208,6 +212,35 @@ final class SwiftUIWireframeTests: WireframeViewTestCase {
         XCTAssertFalse(texts.contains { $0.contains("4242") || $0.contains("9911") }, "\(texts)")
         let masked = try node("**** **** ****", in: s)
         XCTAssertEqual(Double(try XCTUnwrap(screenBox(s, masked)).minX), 220, accuracy: 0.5, "recorded where it shows")
+    }
+
+    /// A masked text that moves (a list that scrolls, a screen that is
+    /// popped). SwiftUI's text is read from the hosting view's accessibility
+    /// at most once a second, with the frame it had then, while a mask is
+    /// where its marker is now. What was read under a mask stays masked for
+    /// as long as that reading is used, wherever the mask has gone.
+    func test46MaskedTextStaysMaskedWhileItMoves() throws {
+        // What the capture knows a hosting view by: its class name, its
+        // accessibility elements for the text, and the marker the
+        // `tracewayMask` modifier puts over what it masks.
+        let host = MovingTextHostingView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let card = UIAccessibilityElement(accessibilityContainer: host)
+        card.accessibilityLabel = "Card 4242 4242"
+        card.accessibilityTraits = .staticText
+        card.accessibilityFrame = CGRect(x: 40, y: 300, width: 200, height: 20)
+        host.accessibilityElements = [card]
+        let marker = TracewayMaskMarkerView(mode: .blur)
+        marker.frame = CGRect(x: 40, y: 300, width: 200, height: 20)
+        host.addSubview(marker)
+        show(host)
+        let still = allTexts(try screen())
+        XCTAssertTrue(still.contains("**** **** ****"), "read from accessibility, and masked: \(still)")
+
+        // It scrolls 100 points up, a quarter of a second after it was read.
+        marker.frame = CGRect(x: 40, y: 200, width: 200, height: 20)
+        card.accessibilityFrame = CGRect(x: 40, y: 200, width: 200, height: 20)
+        let moved = allTexts(try screen())
+        XCTAssertFalse(moved.contains { $0.contains("4242") }, "\(moved)")
     }
 
     func test47AStateChangeReplays() throws {

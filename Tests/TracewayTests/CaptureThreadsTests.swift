@@ -163,6 +163,119 @@ final class CaptureThreadsTests: XCTestCase {
         XCTAssertTrue(shown, "a paced capture after the restart")
     }
 
+    /// What `ReplayController` does when the replay is turned off and on:
+    /// it stops and starts the recorder from its own queue, so the halves
+    /// of both that belong to the main thread wait in its queue. A tick of
+    /// the capture clock in between asks for a read, and the stop, when the
+    /// main thread gets to it, drops that request: the pacer must not go on
+    /// waiting for the read, finding every later tick busy.
+    func testARecorderStoppedAndStartedOffTheMainThreadCapturesAtItsPaceAgain() throws {
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 5)
+        let label = UILabel(frame: CGRect(x: 10, y: 40, width: 200, height: 30))
+        label.text = "first"
+        window.addSubview(label)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let recorder = WireframeRecorder(maxFrames: 50, fps: 5)
+        recorder.windows = { [window] }
+        var reads = 0
+        recorder.onRead = { reads += 1 }
+        recorder.start()
+        defer { recorder.stop() }
+        XCTAssertTrue(spin(upTo: 2) { recorder.bufferedFrameCount >= 1 })
+        // Off and on from another thread while the main thread is busy
+        // here: the stop and the start it owes the main thread are queued.
+        let restarted = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            recorder.stop()
+            recorder.start()
+            restarted.signal()
+        }
+        XCTAssertEqual(restarted.wait(timeout: .now() + 10), .success)
+        // The screen changes and the capture clock, still the one from
+        // before the stop, asks for a read of it. The main thread has not
+        // run its queue yet (the wait below sleeps, it runs no run loop).
+        let asked = recorder.pacer.stats.captures
+        label.text = "asked"
+        XCTAssertTrue(eventually(timeout: 10) { recorder.pacer.stats.captures > asked }, "a tick asked for a read")
+        // Now the main thread gets to its queue: the stop, which drops the
+        // request, then the start, which reads the screen once.
+        let readsBefore = reads
+        XCTAssertTrue(spin(upTo: 10) { reads > readsBefore }, "the recorder started again")
+        let started = Clock.nowMs()
+        label.text = "after the restart"
+        let shown = spin(upTo: 15) {
+            let clip = recorder.captureRecording(clipId: "restart", sinceMs: started, untilMs: Clock.nowMs() + 60_000)
+            return clip.map { JSON.array($0.events).encoded().contains("after the restart") } ?? false
+        }
+        XCTAssertTrue(shown, "a paced capture after the restart")
+    }
+
+    /// A picture is encoded off the main thread, and the frame that first
+    /// shows it draws a placeholder. When the encode is done the screen is
+    /// marked changed, so the next capture draws the picture: on a screen
+    /// at rest nothing else asked for one, and the replay kept the
+    /// placeholder until the next touch.
+    @MainActor
+    func testAPictureThatFinishedEncodingMarksTheScreenChanged() async throws {
+        let images = WireframeImages()
+        let size = CGSize(width: 40, height: 30)
+        let image = UIGraphicsImageRenderer(size: size).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        let picture = try XCTUnwrap(images.picture(image, displayed: size, nowMs: 0))
+        XCTAssertNil(picture.css, "a placeholder for now")
+        let before = ScreenChangeHooks.changes
+        await withCheckedContinuation { (published: CheckedContinuation<Void, Never>) in
+            images.afterEncodes { published.resume() }
+        }
+        XCTAssertNotNil(picture.css, "encoded")
+        XCTAssertGreaterThan(ScreenChangeHooks.changes, before, "the capture after it draws the picture")
+    }
+
+    /// An animation added to a layer by hand (a shake, a pulse) changes
+    /// what the layer shows though none of its properties changes.
+    func testAnAnimationAddedToALayerMarksTheScreenChanged() {
+        ScreenChangeHooks.install()
+        let layer = CALayer()
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.4
+        pulse.duration = 0.2
+        let before = ScreenChangeHooks.changes
+        layer.add(pulse, forKey: "pulse")
+        XCTAssertGreaterThan(ScreenChangeHooks.changes, before)
+        // The animation is the layer's as before.
+        XCTAssertNotNil(layer.animation(forKey: "pulse"))
+    }
+
+    /// A known limit (README, "What a replay does not show"): Core
+    /// Animation looks up no action for a property changed with actions
+    /// disabled, so nothing tells the recorder; the change is in the replay
+    /// with the next change it does hear of. Should this start to fail
+    /// (the assertion inside holds), the limit is gone and the README's
+    /// sentence with it.
+    func testALayerChangedWithActionsDisabledIsNotHeardOf() {
+        ScreenChangeHooks.install()
+        let layer = CALayer()
+        let before = ScreenChangeHooks.changes
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.backgroundColor = UIColor.red.cgColor
+        CATransaction.commit()
+        XCTExpectFailure("no action is looked up for a change made with actions disabled") {
+            XCTAssertGreaterThan(ScreenChangeHooks.changes, before)
+        }
+    }
+
     func testACaptureReadsOnTheMainThreadOnceAndKeepsTheFrameOffIt() throws {
         let window: UIWindow
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
