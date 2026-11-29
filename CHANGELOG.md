@@ -388,6 +388,10 @@ this release.
   descriptor first and never holding the writer up. The remote
   `signals.console` mode, `minSeverity` and `sampleRate` apply as to
   `Traceway.log`.
+- **Replay pictures on a screen at rest**: a picture that finished encoding
+  asks for the capture that draws it. A screen that did not change after it
+  appeared kept its gray placeholders until the next touch, and its fifth
+  and later pictures were not even encoded until then.
 - **Replay images are smaller** (new in 2.1.0): one pixel per point; opaque pictures
   JPEG at 0.45 up to 384 px a side, see-through ones always PNG (never a JPEG,
   which replayed them as a black or white box) up to 192 px; at most 48 KiB
