@@ -623,7 +623,12 @@ the SDK walks the app's
 windows at the end of a run-loop pass and turns what they show into HTML;
 the rest of the work runs off the main thread. A screen appearing, a pause in
 typing (300 ms) and a scroll coming to rest get a capture at once, whatever
-the pace. The walks take at most 100 ms of the main thread a second: a walk
+the pace. The SDK hears of a change from a layer property that changes,
+layout, drawing, an animation added to a layer, or a touch. A layer changed
+with its actions disabled (`CATransaction.setDisableActions(true)`, as a
+progress ring or a chart updated from a timer may do) tells it nothing:
+that change is in the replay with the next one that does, not at its own
+time. The walks take at most 100 ms of the main thread a second: a walk
 starts only while those of the last second took less, one walk reads at most
 3,000 views (a larger screen is recorded cut off there), and a walk that
 still took longer is paid back before the next one, so a 300 ms walk is

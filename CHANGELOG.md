@@ -389,6 +389,11 @@ this release.
   descriptor first and never holding the writer up. The remote
   `signals.console` mode, `minSeverity` and `sampleRate` apply as to
   `Traceway.log`.
+- **An animation added to a layer by hand** (`layer.add(_:forKey:)`: a shake,
+  a pulse) is captured when it starts; nothing told the recorder of it,
+  since no property changes. A layer property changed with actions disabled
+  (`CATransaction.setDisableActions(true)`) still tells nothing: the README
+  says so.
 - **Replay pictures on a screen at rest**: a picture that finished encoding
   asks for the capture that draws it. A screen that did not change after it
   appeared kept its gray placeholders until the next touch, and its fifth

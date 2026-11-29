@@ -257,12 +257,12 @@ final class CaptureThreadsTests: XCTestCase {
         XCTAssertNotNil(layer.animation(forKey: "pulse"))
     }
 
-    /// A known limit (README, "What a replay does not show"): Core
-    /// Animation looks up no action for a property changed with actions
-    /// disabled, so nothing tells the recorder; the change is in the replay
-    /// with the next change it does hear of. Should this start to fail
-    /// (the assertion inside holds), the limit is gone and the README's
-    /// sentence with it.
+    /// A known limit (README, "Session replay", "Wireframe"): Core Animation
+    /// looks up no action for a property changed with actions disabled, so
+    /// nothing tells the recorder; the change is in the replay with the
+    /// next change it does hear of. Should this start to fail (the
+    /// assertion inside holds), the limit is gone and the README's sentence
+    /// with it.
     func testALayerChangedWithActionsDisabledIsNotHeardOf() {
         ScreenChangeHooks.install()
         let layer = CALayer()

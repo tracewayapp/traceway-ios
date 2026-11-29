@@ -441,14 +441,19 @@ enum Swizzle {
 
 private typealias VoidIMP = @convention(c) (AnyObject, Selector) -> Void
 private typealias ActionIMP = @convention(c) (AnyObject, Selector, NSString) -> AnyObject?
+private typealias AnimationIMP = @convention(c) (AnyObject, Selector, CAAnimation, NSString?) -> Void
 
 /// What tells the wireframe that something on screen may have changed,
 /// the way a draw callback does on Android and Flutter: Core Animation looks
 /// up an action for every animatable layer property that changes (frame,
-/// colour, opacity, contents, …), and a layer that needs layout or drawing
-/// asks for it. Each bumps `tw_screen_changes()` (one atomic increment) and
-/// calls the method it replaced; the capture reads the screen only after a
-/// change. Installed once, when a recorder starts.
+/// colour, opacity, contents, …), a layer that needs layout or drawing
+/// asks for it, and an animation added by hand (a shake, a pulse) shows a
+/// change no property makes. Each bumps `tw_screen_changes()` (one atomic
+/// increment) and calls the method it replaced; the capture reads the
+/// screen only after a change. Installed once, when a recorder starts.
+/// Not heard of: a property changed with actions disabled
+/// (`CATransaction.setDisableActions(true)`), for which Core Animation
+/// looks up no action; it is in the replay with the next change that is.
 enum ScreenChangeHooks {
     private static let once = Locked(false)
 
@@ -478,6 +483,15 @@ enum ScreenChangeHooks {
             let block: @convention(block) (AnyObject, NSString) -> AnyObject? = { layer, key in
                 tw_mark_screen_changed()
                 return call(layer, action, key)
+            }
+            return block
+        }
+        let add = #selector(CALayer.add(_:forKey:))
+        Swizzle.replace(CALayer.self, add) { original in
+            let call = unsafeBitCast(original, to: AnimationIMP.self)
+            let block: @convention(block) (AnyObject, CAAnimation, NSString?) -> Void = { layer, animation, key in
+                tw_mark_screen_changed()
+                call(layer, add, animation, key)
             }
             return block
         }
