@@ -17,9 +17,13 @@ import Foundation
 ///   over `slowReadMs` is one step down only: to at most twice the base
 ///   interval, never the floor. Each capture that keeps up brings the
 ///   interval half of the way back.
-/// - The main-thread reads use at most `mainBudgetMs` of any rolling
-///   second; past that, ticks are dropped until the bank refills. The bank
-///   is the main thread's, so the recorders of a process share it
+/// - The main-thread reads use at most `mainBudgetMs` (100 ms) a second:
+///   a capture starts only while the reads counted in the last second are
+///   under it, and ticks are dropped until then. One read cannot be cut
+///   short, so a read that overdraws the bank is paid back first: what it
+///   took beyond the budget counts in the seconds after it (a 300 ms read
+///   is followed by no capture for three seconds). The bank is the main
+///   thread's, so the recorders of a process share it
 ///   (`MainThreadBank.shared`).
 /// - Settle captures, at the next tick the time bank allows and whatever
 ///   the interval, but never sooner than `minIntervalMs` after the last
@@ -237,24 +241,48 @@ final class CapturePacer {
 }
 
 /// The main thread's capture time in the last second: what the time bank of
-/// `CapturePacer` spends. Thread-safe.
+/// `CapturePacer` spends. A read that takes more than the second has left
+/// (a very large screen, a slow device) overdraws it: what it took beyond
+/// the budget is carried into the seconds after it, 100 ms each, so the next
+/// capture waits until the reads are back at 100 ms a second. A 300 ms read
+/// is followed by none for three seconds. Thread-safe.
 final class MainThreadBank {
     /// The app's: every recorder of the process reads on the same main thread.
     static let shared = MainThreadBank()
 
     private let lock = NSLock()
+    /// Read time by the moment it counts from: a read's own start, and one
+    /// entry a second after it for each further 100 ms it overdrew.
     private var reads: [(at: Int64, ms: Double)] = []
 
-    /// Main-thread milliseconds read in the second before `nowMs`.
+    /// Main-thread milliseconds counted in the second before `nowMs`.
     func spent(nowMs: Int64) -> Double {
         lock.lock(); defer { lock.unlock() }
-        reads.removeAll { nowMs - $0.at >= CapturePacer.bankWindowMs }
-        return reads.reduce(0) { $0 + $1.ms }
+        return spentLocked(nowMs)
     }
 
     func add(atMs: Int64, ms: Double) {
+        guard ms.isFinite, ms > 0 else { return }
         lock.lock(); defer { lock.unlock() }
-        reads.append((atMs, ms))
-        if reads.count > 256 { reads.removeFirst(reads.count - 256) }
+        let budget = CapturePacer.mainBudgetMs
+        // What the second of the read has left; the rest is carried.
+        let now = min(ms, max(0, budget - spentLocked(atMs)))
+        if now > 0 { reads.append((atMs, now)) }
+        var carried = ms - now
+        // After what earlier reads still carry.
+        var at = max(atMs, reads.map { $0.at }.max() ?? atMs)
+        while carried > 0, reads.count < MainThreadBank.maxEntries {
+            at = Int64.saturatingSum(at, CapturePacer.bankWindowMs)
+            reads.append((at, min(carried, budget)))
+            carried -= budget
+        }
+    }
+
+    /// A read of ten minutes' budget is the most that is carried.
+    private static let maxEntries = 600
+
+    private func spentLocked(_ nowMs: Int64) -> Double {
+        reads.removeAll { nowMs - $0.at >= CapturePacer.bankWindowMs }
+        return reads.reduce(0) { $1.at <= nowMs ? $0 + $1.ms : $0 }
     }
 }
