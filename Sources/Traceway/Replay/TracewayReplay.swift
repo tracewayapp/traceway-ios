@@ -320,18 +320,24 @@ final class ReplayEngine {
         // A streamed segment should leave before the frame ring wraps, but
         // a small ring must not make a streamed session an upload every
         // fraction of a second: 5 to 10 seconds, as in `TracewayClient`.
-        let fps = CapturePacer.clampedFps(options.fps)
-        let ringMs = min(max(1, options.maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000 / fps
         var engine: (() -> ReplayEngine?)?
         replay = ReplayController(
             transport: recordings,
             queue: ReplayEngine.queue,
             sessionId: { engine?()?.sessionId },
             nextSegmentIndex: { engine?()?.nextSegmentIndex() ?? 0 },
-            segmentMs: overrides?.segmentMs ?? min(max(ringMs * 4 / 5, TracewayClient.minSegmentMs), 10_000),
+            segmentMs: overrides?.segmentMs ?? ReplayEngine.segmentMs(maxBufferFrames: options.maxBufferFrames, fps: options.fps),
             now: overrides?.now ?? Clock.nowMs
         )
         engine = { [weak self] in self }
+    }
+
+    /// How long a streamed segment is for a frame ring of `maxBufferFrames`
+    /// at `fps`: four fifths of the ring, held to 5 to 10 seconds.
+    static func segmentMs(maxBufferFrames: Int, fps: Int) -> Int {
+        let ringMs = min(max(1, maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000
+            / CapturePacer.clampedFps(fps)
+        return min(max(ringMs * 4 / 5, TracewayClient.minSegmentMs), 10_000)
     }
 
     private func begin() {

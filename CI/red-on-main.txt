@@ -40,7 +40,3 @@ file HEAD Tests/TracewayTests/ReplayControllerTests.swift
 test ReplayControllerTests.testASessionOutsideTheSampleUploadsNothingAfterAStreamedOne
 file HEAD Tests/TracewayTests/TracewayReplayTests.swift
 test TracewayReplayTests.testASessionOutsideTheSampleUploadsNothingAfterAStreamedOne
-
-# TracewayReplay's streamed segments were down to 200 ms.
-file HEAD Tests/TracewayTests/StreamSegmentLengthTests.swift
-test StreamSegmentLengthTests.testASmallFrameBufferDoesNotShortenTheReplayEnginesSegmentsEither
