@@ -30,6 +30,10 @@ struct TracewayTestOverrides {
     var osLogSource: OSLogEntrySource?
     /// How long a likely out-of-memory exit waits for MetricKit.
     var exitReasonGraceMs: Int64?
+    /// `start` returns once the client's queue has started the client, so a
+    /// test can read its state at once. False: it returns as an app's
+    /// `initialize` does, while the client still starts.
+    var waitsForStart = true
 }
 
 private let maxErrorsPerMinute = 60
@@ -156,17 +160,31 @@ public final class TracewayClient: @unchecked Sendable {
     private(set) var router: TelemetryRouter?
     private var logSink: BatchLogRecordProcessor?
     private var spanSink: SpanBatcher?
-    /// Set once while the client starts, before it is shared.
+    /// Set once while the client starts.
     private(set) var loggerProvider: LoggerProviderSdk?
-    private(set) var tracerProvider: TracerProviderSdk?
     private var logger: OpenTelemetryApi.Logger?
+    /// Made with the client and never changed (any thread): a request or
+    /// an interaction started right after `initialize`, while the client's
+    /// queue still starts it, gets a real span without waiting.
+    private(set) var tracerProvider: TracerProviderSdk?
     private(set) var tracer: Tracer?
+    /// The client's resource once it has started. A span begun before that
+    /// was made under what was known then, and is given this one when it
+    /// is routed.
+    private var startedResource: Resource?
     private var opamp: OpampClient?
     private(set) var instanceUid: [UInt8] = Array(repeating: 0, count: 16)
     private(set) var screenRecorder: ReplaySource?
     private var stateDirectory: URL?
 
     private var started = false
+    /// Whether the client's queue is done starting the client
+    /// (`startOnQueue`); `initialize` returns before it is.
+    private let startFinished = Locked(false)
+    /// The session and the installation as the client's queue last set
+    /// them: the getters read these, not the queue.
+    private let currentSession = Locked<String?>(nil)
+    private let currentInstance = Locked(Ids.uuidString(Array(repeating: 0, count: 16)))
     private let shutdownLock = NSLock()
     private var shutdownState = false
     /// From the moment `shutdown` is called: a start then makes a new client.
@@ -192,14 +210,22 @@ public final class TracewayClient: @unchecked Sendable {
 
     /// A shutdown can start as soon as the client becomes shared. Serialize
     /// registration with that transition so it cannot leave a late hook behind.
+    ///
+    /// The handlers are installed on the calling thread, before the client's
+    /// queue has read the installation and the session: a crash is recorded
+    /// from the first moment, with what describes the app. The rest of the
+    /// record's metadata follows once the client has started.
     func installProcessCapture() {
-        let (directory, metadata) = onQueueSync { (diagnosticDirectory, crashMetadata()) }
         shutdownLock.lock()
-        defer { shutdownLock.unlock() }
-        guard !stoppingState, !shutdownState else { return }
-        CrashReporter.install(owner: ObjectIdentifier(self), baseDir: directory,
-                              persistToDisk: options.persistToDisk, metadata: metadata, appVersion: serviceVersion)
-        StdoutCapture.install(for: self)
+        let stopping = stoppingState || shutdownState
+        if !stopping {
+            CrashReporter.install(owner: ObjectIdentifier(self), baseDir: diagnosticDirectory,
+                                  persistToDisk: options.persistToDisk, metadata: baseResource(),
+                                  appVersion: serviceVersion)
+            StdoutCapture.install(for: self)
+        }
+        shutdownLock.unlock()
+        if !stopping { onQueue { self.updateCrashMetadata() } }
     }
 
     private var emitDepth = 0
@@ -408,6 +434,25 @@ public final class TracewayClient: @unchecked Sendable {
         }
 
         queue.setSpecific(key: TracewayClient.queueKey, value: 1)
+        // Only a path: nothing is read or written here.
+        stateDirectory = resolveStateDirectory()
+        // Traceway's providers stay its own: never the global ones
+        // (`OpenTelemetry.instance`), so an app's own OpenTelemetry setup,
+        // and what libraries record through it, stay the app's.
+        var known: [String: AttributeValue] = [:]
+        for (key, value) in baseResource() { known[key] = .string(value) }
+        let spanProcessor = ControlSpanProcessor(
+            route: { [weak self] span in
+                self?.observeRequest(span)
+                self?.onQueue { self?.routeSpan(span) }
+            }
+        )
+        let provider = TracerProviderBuilder()
+            .with(resource: Resource().merging(other: Resource(attributes: known)))
+            .add(spanProcessor: spanProcessor)
+            .build()
+        tracerProvider = provider
+        tracer = provider.get(instrumentationName: TracewaySDK.name, instrumentationVersion: TracewaySDK.version)
         sessionsRef = { [weak self] in self?.sessions }
         hangSink.value = { [weak self] hang in self?.reportAppHang(hang) }
     }
@@ -436,9 +481,21 @@ public final class TracewayClient: @unchecked Sendable {
         return (attributes, resource)
     }
 
-    /// Starts a client and makes it the shared one. Device information is
-    /// read on the calling thread (the main thread at app launch), the rest
-    /// on the client's queue.
+    /// Starts a client and makes it the shared one, without making the
+    /// calling thread (the main thread at app launch) wait for it. On the
+    /// calling thread: the client object, the crash and exception handlers
+    /// (a crash is recorded from the first moment), the hooks UIKit wants on
+    /// the main thread, and what UIKit says of the device there. On the
+    /// client's queue, in the background: storage (state, queued batches,
+    /// the restored buffer, an earlier run's crash files), the rest of the
+    /// device information, the OpenTelemetry pipeline, the session and the
+    /// first poll.
+    ///
+    /// The client is shared only after that work is queued, so whatever the
+    /// app records right after `initialize` is handled after the start, in
+    /// order, and nothing is lost. The tracer exists from the first moment;
+    /// the two getters that need the started client (`currentSessionId`,
+    /// `instanceId`) wait for it when they are read before it is done.
     @discardableResult
     static func start(
         token: String?,
@@ -462,23 +519,26 @@ public final class TracewayClient: @unchecked Sendable {
             existing.supersede()
         }
         Log.debugEnabled = options.debug
-        StartProbe.mark("start: lock, shared")
         let client = try TracewayClient(token: token, baseUrl: baseUrl, options: options, overrides: overrides)
-        StartProbe.mark("start: TracewayClient.init")
         markStarted()
         if overrides == nil {
             client.vitals?.watchColdStart(sdkStartMs: sdkStartMs, processStartMs: AppVitals.processStartMonotonicMs())
         }
-        let device = overrides?.deviceAttributes
-            ?? DeviceInfoCollector.collectSync().merging(DeviceDimensions.collect()) { $1 }
-        StartProbe.mark("start: device info")
-        client.queue.sync { client.startOnQueue(device: device) }
-        StartProbe.mark("start: queue.sync returned")
+        let given = overrides?.deviceAttributes
+        // What UIKit gives on the main thread only, when this is it.
+        let uiFacts = given == nil ? DeviceInfoCollector.uiFacts() : nil
+        let starting = Unchecked(client)
+        client.queue.async {
+            let device = given
+                ?? DeviceInfoCollector.collect(uiFacts: uiFacts).merging(DeviceDimensions.collect()) { $1 }
+            starting.value.startOnQueue(device: device)
+        }
+        // Tests read the client's state as soon as `start` returns.
+        if overrides?.waitsForStart == true { client.queue.sync {} }
         sharedLock.lock()
         _shared = client
         sharedLock.unlock()
         client.installPlatformHooks()
-        StartProbe.mark("start: installPlatformHooks returned")
         if let host = overrides?.vitalsHost { client.vitals?.start(host: host) }
         if let source = overrides?.osLogSource, options.captureLogs {
             client.startLogCapture(OSLogReader(source: source, since: Date(timeIntervalSinceNow: -1)))
@@ -487,11 +547,9 @@ public final class TracewayClient: @unchecked Sendable {
     }
 
     private func startOnQueue(device: [String: String]) {
-        let stateDir = resolveStateDirectory()
-        stateDirectory = stateDir
+        let stateDir = stateDirectory
         store = StateStore(directory: stateDir, destination: routes.traceway?.key ?? routes.bufferDestination)
         store.load()
-        StartProbe.mark("queue: state store load")
         replay.budget.store = store
         replay.onBudgetDrop = { [weak self] in self?.scheduleHealth() }
         recordings.onFailure = { [weak self] in self?.onQueue { self?.scheduleHealth() } }
@@ -503,6 +561,7 @@ public final class TracewayClient: @unchecked Sendable {
             store.set("instanceUid", .string(Ids.uuidString(instanceUid)))
         }
         metricsInstallation.value = Ids.uuidString(instanceUid)
+        currentInstance.value = Ids.uuidString(instanceUid)
 
         var appliedHash: [UInt8]?
         if remoteConfigEnabled, let cached = store.get("config")?.object,
@@ -515,9 +574,7 @@ public final class TracewayClient: @unchecked Sendable {
 
         buildResource(device)
         metricsResource.value = resourceAttributes
-        StartProbe.mark("queue: instance id, cached config, resource")
         setUpOTel(stateDir)
-        StartProbe.mark("queue: setUpOTel (outbox claim, exporters, providers)")
 
         // Sessions always run: their id correlates records, samples and keys
         // trigger state. `sessions` only decides whether session records are
@@ -532,7 +589,6 @@ public final class TracewayClient: @unchecked Sendable {
         )
         sessions = manager
         manager.start()
-        StartProbe.mark("queue: session start")
 
         if let stateDir = stateDir {
             let persistence = BufferPersistence(directory: stateDir, destination: routes.bufferDestination)
@@ -556,7 +612,6 @@ public final class TracewayClient: @unchecked Sendable {
             }
         }
 
-        StartProbe.mark("queue: buffer restore")
         let diagnostics = diagnosticDirectory
         if diagnostics != nil {
             CrashReporter.discardUnscopedReports(support: supportDirectory(), state: stateDir)
@@ -565,7 +620,6 @@ public final class TracewayClient: @unchecked Sendable {
         let crashes = reportEarlierRuns(diagnostics)
         let fatalHang = reportFatalHang(diagnostics)
         checkLastRunExit(stateDir, crashRecorded: crashes > 0 || fatalHang)
-        StartProbe.mark("queue: earlier runs (crash files, hang, exit)")
 
         if remoteConfigEnabled, let endpoints = endpoints {
             let client = OpampClient(
@@ -585,6 +639,7 @@ public final class TracewayClient: @unchecked Sendable {
                 onInstanceUidChange: { [weak self] uid in
                     self?.instanceUid = uid
                     self?.metricsInstallation.value = Ids.uuidString(uid)
+                    self?.currentInstance.value = Ids.uuidString(uid)
                     self?.store.set("instanceUid", .string(Ids.uuidString(uid)))
                 },
                 onStopped: { code in Log.warn("remote config stopped (HTTP \(code))") },
@@ -596,7 +651,6 @@ public final class TracewayClient: @unchecked Sendable {
             client.start()
         }
 
-        StartProbe.mark("queue: opamp start")
         started = true
         if options.captureMetrics {
             let settings = control.settings
@@ -613,8 +667,16 @@ public final class TracewayClient: @unchecked Sendable {
         }
         outbox?.schedule(afterMs: 2000)
         tracewayOutbox?.schedule(afterMs: 2000)
-        StartProbe.mark("queue: metrics, settings, captures")
+        startFinished.value = true
         if Log.debugEnabled { Log.debug(startDescription()) }
+    }
+
+    /// Returns once the client's queue has started the client. `initialize`
+    /// returns before that; what needs the started client waits here, the
+    /// first time only, as it waited inside `initialize` before.
+    private func awaitStart() {
+        guard !startFinished.value, !isOnQueue else { return }
+        queue.sync {}
     }
 
     /// What the SDK does from now on, for the `debug` start line.
@@ -647,8 +709,8 @@ public final class TracewayClient: @unchecked Sendable {
 
     private var remoteConfigEnabled: Bool { options.remoteConfig && !standalone }
 
-    /// Where the SDK keeps its state, for the platform hooks. On the
-    /// client's queue.
+    /// Where the SDK keeps its state, for the platform hooks. Set when the
+    /// client is made and never changed: any thread.
     var stateDirectoryForHooks: URL? { stateDirectory }
 
     private func resolveStateDirectory() -> URL? {
@@ -682,9 +744,17 @@ public final class TracewayClient: @unchecked Sendable {
 
     private func buildResource(_ device: [String: String]) {
         var attrs = device
+        for (key, value) in baseResource() { attrs[key] = value }
+        attrs["service.instance.id"] = Ids.uuidString(instanceUid)
+        resourceAttributes = attrs
+    }
+
+    /// What describes the app whatever the device and the installation:
+    /// known before the client has started. Any thread.
+    private func baseResource() -> [String: String] {
+        var attrs: [String: String] = [:]
         attrs["service.name"] = serviceName
         attrs["service.version"] = serviceVersion
-        attrs["service.instance.id"] = Ids.uuidString(instanceUid)
         attrs["telemetry.sdk.language"] = "swift"
         attrs["traceway.sdk.name"] = TracewaySDK.name
         attrs["traceway.sdk.version"] = TracewaySDK.version
@@ -694,7 +764,7 @@ public final class TracewayClient: @unchecked Sendable {
         // The SDK's performance numbers arrive as metrics: the server must
         // not count them a second time from the records.
         if options.captureMetrics { attrs["traceway.metrics"] = "aggregated" }
-        resourceAttributes = attrs
+        return attrs
     }
 
     private func setUpOTel(_ stateDir: URL?) {
@@ -773,29 +843,28 @@ public final class TracewayClient: @unchecked Sendable {
             route: { [weak self] record in self?.onQueue { self?.router?.routeLog(record) } },
             sink: { [weak self] in self?.logSink }
         )
-        let spanProcessor = ControlSpanProcessor(
-            route: { [weak self] span in
-                self?.observeRequest(span)
-                self?.onQueue { self?.router?.routeSpan(span) }
-            }
-        )
         let loggerProvider = LoggerProviderBuilder()
             .with(resource: resource)
             .with(processors: [logProcessor])
             .build()
-        let tracerProvider = TracerProviderBuilder()
-            .with(resource: resource)
-            .add(spanProcessor: spanProcessor)
-            .build()
         self.loggerProvider = loggerProvider
-        self.tracerProvider = tracerProvider
         logger = loggerProvider.loggerBuilder(instrumentationScopeName: TracewaySDK.name)
             .setInstrumentationVersion(TracewaySDK.version)
             .build()
-        tracer = tracerProvider.get(instrumentationName: TracewaySDK.name, instrumentationVersion: TracewaySDK.version)
-        // Traceway's providers stay its own: never the global ones
-        // (`OpenTelemetry.instance`), so an app's own OpenTelemetry setup,
-        // and what libraries record through it, stay the app's.
+        // The tracer was made with the client; from here on its spans are
+        // made under the whole resource.
+        startedResource = resource
+        tracerProvider?.updateActiveResource(resource)
+    }
+
+    /// A finished span, on the client's queue (so after the start): one
+    /// begun before the client had started is given the client's resource.
+    private func routeSpan(_ finished: SpanData) {
+        var span = finished
+        if let resource = startedResource, span.resource.attributes["service.instance.id"] == nil {
+            span.settingResource(resource)
+        }
+        router?.routeSpan(span)
     }
 
     /// Queues of receivers no longer configured: nothing would send them.
@@ -873,13 +942,20 @@ public final class TracewayClient: @unchecked Sendable {
 
     /// The id this installation reports to the server (`service.instance.id`),
     /// usable to target it from the dashboard.
+    ///
+    /// Read without waiting for the client's queue (it may be writing a
+    /// batch or assembling a clip); only a read right after `initialize`
+    /// waits, until the client has started.
     public var instanceId: String {
-        onQueueSync { Ids.uuidString(instanceUid) }
+        awaitStart()
+        return currentInstance.value
     }
 
-    /// The current session, or nil before the SDK started.
+    /// The current session, or nil before the SDK started. Read as
+    /// `instanceId` is.
     public var currentSessionId: String? {
-        onQueueSync { sessions?.currentId }
+        awaitStart()
+        return currentSession.value
     }
 
     /// Reports an error as an issue, with the stack of the caller and the
@@ -1238,7 +1314,7 @@ public final class TracewayClient: @unchecked Sendable {
     /// that requests made in its `run` are children of. One started inside
     /// another's `run` is its child.
     public func startInteraction(_ name: String, attributes: [String: Any] = [:]) -> TracewayInteraction {
-        // The tracer is set before the client is shared and never changes.
+        // The tracer is made with the client and never changes.
         guard !name.isEmpty, !isShutdown, let tracer = tracer else {
             return TracewayInteraction(span: nil, client: self)
         }
@@ -1262,7 +1338,7 @@ public final class TracewayClient: @unchecked Sendable {
 
     /// The OpenTelemetry tracer of this installation: spans made with it are
     /// routed like the SDK's own (requests as `network`, others `custom`).
-    public var openTelemetryTracer: Tracer? { onQueueSync { tracer } }
+    public var openTelemetryTracer: Tracer? { tracer }
 
     // MARK: - Flushing
 
@@ -1415,6 +1491,7 @@ public final class TracewayClient: @unchecked Sendable {
                 self.metrics.stop()
                 self.isShutdown = true
                 self.sessions?.stop(ended: true)
+                self.currentSession.value = nil
                 self.opamp?.stop()
                 self.replay.stop()
                 for timer in [self.refreshTimer, self.overrideTimer, self.progressTimer, self.flushTimer,
@@ -1696,6 +1773,7 @@ public final class TracewayClient: @unchecked Sendable {
         restoreTriggerProgress(session.id)
         replay.onSessionStart()
         metricsSession.value = session.id
+        currentSession.value = session.id
         if options.captureMetrics {
             memoryPeaks.settle(session.id)
             metrics.sessionStarted(session.id, resumed: resumed)
@@ -1718,6 +1796,8 @@ public final class TracewayClient: @unchecked Sendable {
     }
 
     private func onSessionEnd(_ session: SessionInfo, endedAtMs: Int64) {
+        // Until the next activity starts its successor there is none.
+        currentSession.value = nil
         replay.onSessionEnd(session.id)
         if options.captureMetrics { memoryPeaks.ended(session.id) }
         emitSessionEnd(session, endedAtMs: endedAtMs)
@@ -1734,16 +1814,6 @@ public final class TracewayClient: @unchecked Sendable {
         }
         if let name = screen.name { metadata["app.screen.name"] = name }
         CrashReporter.updateMetadata(metadata, owner: ObjectIdentifier(self), appVersion: serviceVersion)
-    }
-
-    func crashMetadata() -> [String: String] {
-        var metadata = resourceAttributes
-        for (key, value) in globalAttributes { metadata[key] = value }
-        if let session = sessions?.current {
-            metadata[Attr.sessionId] = session.id
-            metadata[Attr.sessionStartedAt] = String(session.startedAtMs)
-        }
-        return metadata
     }
 
     // MARK: - Taps and pointer triggers

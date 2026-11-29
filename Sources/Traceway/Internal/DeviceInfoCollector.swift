@@ -15,10 +15,32 @@ enum DeviceInfoCollector {
         "screen.resolution", "screen.density", "device.ip",
     ]
 
+    /// What UIKit says of the device and its screen. It is asked on the main
+    /// thread.
+    struct UIFacts {
+        var systemVersion: String
+        var screen: (resolution: String?, density: String?, formFactor: String?)
+    }
+
+    /// The UIKit facts when this is the main thread (two property reads);
+    /// nil off it. `initialize` reads them on the app's main thread and
+    /// hands them to `collect`, which runs on the client's queue.
+    static func uiFacts() -> UIFacts? {
+        guard Thread.isMainThread else { return nil }
+        return UIFacts(systemVersion: systemVersion(), screen: screenInfo())
+    }
+
     static func collectSync() -> [String: String] {
+        collect(uiFacts: uiFacts())
+    }
+
+    /// The device information. Without `uiFacts` (the SDK was started off
+    /// the main thread) the screen is asked of the main thread, and left out
+    /// when it does not answer within half a second.
+    static func collect(uiFacts: UIFacts?) -> [String: String] {
         var info: [String: String] = [:]
         info["os.name"] = "ios"
-        let version = systemVersion()
+        let version = uiFacts?.systemVersion ?? systemVersion()
         // The bare version, as on Android: `os.name` says the platform.
         info["os.version"] = version
         info["device.systemVersion"] = "iOS \(version)"
@@ -34,7 +56,7 @@ enum DeviceInfoCollector {
             info["os.major"] = String(major)
         }
 
-        let screen = screenInfo()
+        let screen = uiFacts?.screen ?? screenInfo()
         if let resolution = screen.resolution { info["screen.resolution"] = resolution }
         if let density = screen.density { info["screen.density"] = density }
         if let formFactor = screen.formFactor { info["device.form_factor"] = formFactor }

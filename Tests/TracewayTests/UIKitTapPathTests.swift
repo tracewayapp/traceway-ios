@@ -102,5 +102,32 @@ final class UIKitTapPathTests: WireframeViewTestCase {
         XCTAssertNil(target.label)
         XCTAssertEqual(target.id, "pay", "a real identifier still names the view")
     }
+
+    /// Naming the view under a tap hit-tests the window once more. The
+    /// app's `hitTest(_:with:)` overrides are called with the tap's event,
+    /// as UIKit calls them: never with nil in its place, which an override
+    /// that unwraps its event would crash on.
+    func testTheTapsPathIsHitTestedWithTheTapsEvent() throws {
+        let view = EventRecordingView(frame: CGRect(x: 20, y: 100, width: 200, height: 80))
+        show(view)
+        let event = UIEvent()
+        let point = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: window)
+        let path = try XCTUnwrap(TouchTracker.path(at: point, in: window, view: nil, event: event))
+        XCTAssertTrue(path.views.first === view)
+        XCTAssertEqual(view.hitTests, 1, "one hit test more per tap")
+        XCTAssertEqual(view.withoutTheEvent, 0, "hit tests that did not get the tap's event")
+    }
+}
+
+/// Counts its hit tests, and those made without `expected`.
+private final class EventRecordingView: UIView {
+    var hitTests = 0
+    var withoutTheEvent = 0
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        hitTests += 1
+        if event == nil { withoutTheEvent += 1 }
+        return super.hitTest(point, with: event)
+    }
 }
 #endif

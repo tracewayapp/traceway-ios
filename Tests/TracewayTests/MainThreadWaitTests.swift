@@ -63,18 +63,22 @@ final class MainThreadWaitTests: XCTestCase {
         super.tearDown()
     }
 
-    private func start(_ transport: HTTPTransport) throws -> TracewayClient {
+    /// `asAnApp`: `start` returns as `Traceway.initialize` does in an app,
+    /// while the client still starts; otherwise once it has, as tests want.
+    private func start(_ transport: HTTPTransport, asAnApp: Bool = false,
+                       options: TracewayOptions = TracewayOptions(exportDelayMs: 50)) throws -> TracewayClient {
         try TracewayClient.start(
             token: "token", baseUrl: "https://traceway.example.com",
-            options: TracewayOptions(exportDelayMs: 50),
+            options: options,
             overrides: TracewayTestOverrides(transport: transport,
-                                             deviceAttributes: ["os.name": "ios", "device.model": "iPhone15,2"])
+                                             deviceAttributes: ["os.name": "ios", "device.model": "iPhone15,2"],
+                                             waitsForStart: !asAnApp)
         )
     }
 
-    private func sent(_ text: String, to server: GatedServer) -> Bool {
+    private func sent(_ text: String, to server: GatedServer, path: String = "/api/otel/v1/logs") -> Bool {
         let needle = Data(text.utf8)
-        return server.requests.filter { $0.url.path == "/api/otel/v1/logs" }.contains { request in
+        return server.requests.filter { $0.url.path == path }.contains { request in
             var body = request.body
             if request.headers["Content-Encoding"] == "gzip", let plain = Gzip.decompress(body) { body = plain }
             return body.range(of: needle) != nil
@@ -87,7 +91,7 @@ final class MainThreadWaitTests: XCTestCase {
     /// for the gate). `initialize` returns without waiting for it.
     func testInitializeDoesNotWaitForTheClientsQueue() throws {
         let server = GatedServer()
-        _ = try start(server)
+        _ = try start(server, asAnApp: true)
         // Only now may the queue go on.
         server.open()
         XCTAssertTrue(eventually { !server.requests.isEmpty })
@@ -98,7 +102,7 @@ final class MainThreadWaitTests: XCTestCase {
     /// is still starting when it is recorded.
     func testWhatIsRecordedWhileTheClientStartsIsSent() throws {
         let server = GatedServer()
-        let client = try start(server)
+        let client = try start(server, asAnApp: true)
         Traceway.setAttribute("user.id", "u-42")
         Traceway.captureMessage("recorded while starting")
         Traceway.captureException(NSError(domain: "launch", code: 7))
@@ -110,11 +114,32 @@ final class MainThreadWaitTests: XCTestCase {
         XCTAssertTrue(sent("u-42", to: server))
     }
 
+    /// The tracer is there from the first moment: an interaction (or a
+    /// request) begun while the client still starts is a real span, sent
+    /// under the client's whole resource once it has started.
+    func testASpanBegunWhileTheClientStartsIsSentUnderTheClientsResource() throws {
+        let server = GatedServer()
+        let client = try start(server, asAnApp: true,
+                               options: TracewayOptions(recordAllSessions: true, exportDelayMs: 50))
+        let interaction = client.startInteraction("launch-interaction")
+        XCTAssertFalse(server.gaveUp, "starting a span waited for the client's queue")
+        interaction.end()
+        server.open()
+        let traces = "/api/otel/v1/traces"
+        XCTAssertTrue(eventually(timeout: 10) {
+            client.flush(timeout: 1)
+            return self.sent("launch-interaction", to: server, path: traces)
+        })
+        XCTAssertTrue(sent(client.instanceId, to: server, path: traces), "service.instance.id")
+        XCTAssertTrue(sent("iPhone15,2", to: server, path: traces), "the device")
+    }
+
     /// The getters answer right after `initialize` as they did when it
     /// returned only after the start: with the session and the installation.
     func testTheGettersAnswerRightAfterInitialize() throws {
         let server = GatedServer()
-        let client = try start(server)
+        let client = try start(server, asAnApp: true)
+        XCTAssertFalse(server.gaveUp)
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { server.open() }
         XCTAssertNotNil(client.currentSessionId)
         XCTAssertEqual(client.instanceId.count, 36)

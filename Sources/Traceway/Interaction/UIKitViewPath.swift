@@ -27,9 +27,13 @@ final class UIViewPath: SelectorPath {
     /// The path under `point` (in `window` coordinates). `hitTest` stops at
     /// the deepest view that takes touches; labels and images do not, so the
     /// path continues into the topmost visible subview under the point, the
-    /// way a browser's target is the element drawn there.
-    static func at(_ point: CGPoint, in window: UIWindow) -> UIViewPath? {
-        guard let hit = window.hitTest(point, with: nil) else { return nil }
+    /// way a browser's target is the element drawn there. `event` is the
+    /// tap's event: the app's `hitTest(_:with:)` overrides are called with
+    /// it, as UIKit calls them, never with nil in place of it (an override
+    /// that reads its event would misbehave, one that unwraps it would
+    /// crash the app).
+    static func at(_ point: CGPoint, in window: UIWindow, event: UIEvent? = nil) -> UIViewPath? {
+        guard let hit = window.hitTest(point, with: event) else { return nil }
         if TracewayIdentifierMarkerView.exists, !(hit is UIControl), let host = swiftUIHost(of: hit),
            let marker = identifierMarker(at: point, under: host, in: window) {
             return UIViewPath(leaf: marker)
