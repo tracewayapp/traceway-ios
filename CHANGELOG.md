@@ -174,6 +174,12 @@ this release.
   `metrics.sampleRate`, `metrics.flushSeconds` and `limits.metrics` apply.
   `TracewayTelemetry` gains a `metrics` endpoint; standalone needs a `url` or
   all three endpoints, and a blank `url` counts as unset.
+- **The SDK's own uploads leave nothing in the network instrumentation**:
+  opentelemetry-swift's URLSession instrumentation keeps the request of
+  every task until a delegate of its session hears the task is over, and the
+  SDK's session had none: every batch, replay segment and config poll stayed
+  there, body and all, for the life of the process (iOS 16 and later now let
+  go of them; before iOS 16 the instrumentation has no such callback).
 - **Network**: URLSession requests are client spans from the official
   `URLSessionInstrumentation` (stable HTTP semantic conventions);
   `propagateTraceHeaderUrls` adds W3C `traceparent` headers.
