@@ -591,7 +591,11 @@ enum NetworkInstrumentation {
     private static var instrumentation: URLSessionInstrumentation?
     private static let lock = NSLock()
 
-    static func install() {
+    /// `scanningEveryClass`: let the instrumentation look through every
+    /// class of the process, as it does by itself. Only tests ask for it,
+    /// in a process of their own, to compare what is traced with and
+    /// without the scan.
+    static func install(scanningEveryClass: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
         guard instrumentation == nil else { return }
@@ -632,8 +636,15 @@ enum NetworkInstrumentation {
         // class is instrumented when the first task of the session resumes,
         // which the instrumentation does by itself; requests with a
         // completion handler and `async` requests need no delegate.
-        configuration.delegateClassesToInstrument = []
+        if !scanningEveryClass { configuration.delegateClassesToInstrument = [] }
         instrumentation = URLSessionInstrumentation(configuration: configuration)
+    }
+
+    /// The request spans begun and not ended yet (tests).
+    static var unfinishedSpans: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return instrumentation?.startedRequestSpans.count ?? 0
     }
 }
 #endif
