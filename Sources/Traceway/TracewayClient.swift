@@ -325,7 +325,7 @@ public final class TracewayClient: @unchecked Sendable {
         transport = endpoints.map { ServerAnswerWatch(inner: network, base: $0.base) } ?? network
         recordings = RecordingsTransport(url: endpoints?.recordings, token: token ?? "", transport: transport)
         // A streamed segment must leave before the frame ring wraps.
-        let fps = min(max(options.fps, 1), 15)
+        let fps = options.effectiveFps
         let ringMs = min(max(1, options.maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000 / fps
         var sessionsRef: (() -> SessionManager?)?
         replay = ReplayController(
@@ -618,7 +618,7 @@ public final class TracewayClient: @unchecked Sendable {
         }
         if !off.isEmpty { parts.append("\(list(off)) off") }
         let replay = options.screenCapture && !standalone
-            ? "replay on, \(min(max(options.fps, 1), 15)) fps"
+            ? "replay on, up to \(options.effectiveFps) captures a second"
             : "replay off"
         let server = endpoints?.base ?? "standalone (telemetry only)"
         return "started (\(TracewaySDK.version)) for \(server): \(parts.joined(separator: "; ")); \(replay)"
@@ -1377,6 +1377,9 @@ public final class TracewayClient: @unchecked Sendable {
             // The next run must not take this one's end for a crash.
             self.runShutDown()
             self.stopLogCapture()
+            // Nothing more is captured while the last flush runs (it can
+            // take seconds); a client that takes over starts its own.
+            self.replay.stop()
             if let session = self.sessions?.current {
                 self.emitSessionEnd(session, endedAtMs: Clock.nowMs())
                 // The session may go on after a restart: its memory is
@@ -1461,7 +1464,8 @@ public final class TracewayClient: @unchecked Sendable {
                 // Stored before it is sent: the app may not live to see the answer.
                 self.metrics.flush(final: true)
             }
-            self.flushSession(completion)
+            // What the app logged since the last read goes with the rest.
+            self.afterLogs { self.flushSession(completion) }
         }
     }
 
@@ -1615,6 +1619,12 @@ public final class TracewayClient: @unchecked Sendable {
         let images = sessionImages.flatMap { $0.id == session.id ? $0.policy : nil } ?? control.settings.replayImages
         attrs["traceway.replay.images"] = .string(images.rawValue)
         for (key, value) in replay.budget.snapshot(session.id) { attrs[key] = .int(value) }
+        // How the screen capture kept up: its median rate and the ticks it
+        // dropped (a capture under way, the main thread's time bank spent).
+        if let stats = replay.captureStats, stats.captures > 0 {
+            if let rate = stats.medianRate { attrs["traceway.replay.capture_rate"] = .double((rate * 10).rounded() / 10) }
+            attrs["traceway.replay.dropped_captures"] = .int(stats.dropped)
+        }
         return attrs
     }
 
@@ -2444,8 +2454,10 @@ extension TracewayClient {
 
     // MARK: Log capture
 
-    /// Reads the app's unified-log entries every 10 seconds, and before an
-    /// exception is recorded (`log.source: oslog`).
+    /// Reads the app's unified-log entries every minute
+    /// (`effectiveLogPollMs`), before an exception is recorded and when the
+    /// app goes to the background (`log.source: oslog`). Each read opens a
+    /// log store: the reads cost the app CPU and memory, so they are rare.
     func startLogCapture(_ reader: OSLogReader) {
         readsOSLog.value = true
         logQueue.async { [weak self] in
@@ -2465,7 +2477,7 @@ extension TracewayClient {
             self?.scheduleLogPoll()
         }
         logTimer = work
-        logQueue.asyncAfter(deadline: .now() + .seconds(10), execute: work)
+        logQueue.asyncAfter(deadline: .now() + .milliseconds(options.effectiveLogPollMs), execute: work)
     }
 
     /// Hands the lines logged since the last read to the client's queue. On

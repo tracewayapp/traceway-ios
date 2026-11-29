@@ -1,5 +1,6 @@
 import Foundation
 import OpenTelemetryApi
+import TracewaySignalSupport
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -89,7 +90,7 @@ final class PlatformHooks {
         if client.options.screenCapture, !client.standalone {
             let recorder = WireframeRecorder(
                 maxFrames: max(2, client.options.maxBufferFrames),
-                fps: min(max(client.options.fps, 1), 15),
+                fps: client.options.effectiveFps,
                 debug: client.options.debug
             )
             let screen = client.screen
@@ -106,6 +107,9 @@ final class PlatformHooks {
         let work = {
             current?.removeObservers()
             current?.vitalsHost?.uninstall()
+            // The screen is this client's now: the recorder of the one it
+            // took over (still shutting down) stops capturing.
+            current?.recorder?.stop()
             let hooks = PlatformHooks(client: client)
             current = hooks
             hooks.addObservers()
@@ -225,6 +229,9 @@ final class PlatformHooks {
     private var lastScreen: (path: String, at: TimeInterval)?
 
     func viewDidAppear(_ controller: UIViewController) {
+        tw_mark_screen_changed()
+        // The new screen in the replay as soon as the main thread is free.
+        recorder?.screenChanged()
         guard let client = activeClient, client.options.captureNavigation,
               let path = PlatformHooks.screenPath(for: controller)
         else { return }
@@ -408,6 +415,49 @@ enum Swizzle {
 }
 
 private typealias VoidIMP = @convention(c) (AnyObject, Selector) -> Void
+private typealias ActionIMP = @convention(c) (AnyObject, Selector, NSString) -> AnyObject?
+
+/// What tells the wireframe that something on screen may have changed,
+/// the way a draw callback does on Android and Flutter: Core Animation looks
+/// up an action for every animatable layer property that changes (frame,
+/// colour, opacity, contents, …), and a layer that needs layout or drawing
+/// asks for it. Each bumps `tw_screen_changes()` (one atomic increment) and
+/// calls the method it replaced; the capture reads the screen only after a
+/// change. Installed once, when a recorder starts.
+enum ScreenChangeHooks {
+    private static let once = Locked(false)
+
+    /// How many times the screen was marked changed so far.
+    static var changes: UInt64 { UInt64(tw_screen_changes()) }
+
+    static func install() {
+        let first = once.withValue { done -> Bool in
+            defer { done = true }
+            return !done
+        }
+        guard first else { return }
+        let needs = [#selector(CALayer.setNeedsLayout), #selector(CALayer.setNeedsDisplay as (CALayer) -> () -> Void)]
+        for selector in needs {
+            Swizzle.replace(CALayer.self, selector) { original in
+                let call = unsafeBitCast(original, to: VoidIMP.self)
+                let block: @convention(block) (AnyObject) -> Void = { layer in
+                    tw_mark_screen_changed()
+                    call(layer, selector)
+                }
+                return block
+            }
+        }
+        let action = #selector(CALayer.action(forKey:))
+        Swizzle.replace(CALayer.self, action) { original in
+            let call = unsafeBitCast(original, to: ActionIMP.self)
+            let block: @convention(block) (AnyObject, NSString) -> AnyObject? = { layer, key in
+                tw_mark_screen_changed()
+                return call(layer, action, key)
+            }
+            return block
+        }
+    }
+}
 private typealias BoolIMP = @convention(c) (AnyObject, Selector, Bool) -> Void
 private typealias EventIMP = @convention(c) (AnyObject, Selector, UIEvent) -> Void
 

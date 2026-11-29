@@ -172,7 +172,9 @@ this release.
   the foreground (or its last activity), with the counters, attributes and
   app version the session had. Sessions ended by `shutdown`, and sessions
   older than a day, are not ended again. Before, a killed app's session kept
-  the zero counts of its `session.start`.
+  the zero counts of its `session.start`. The 15 minutes of inactivity count
+  from the later of the last activity and the moment the app left the
+  foreground, as on Android and Flutter.
 - **Other OpenTelemetry backends** with `TracewayOptions.telemetry`, next to
   Traceway or standalone without a token.
 - **Outbox**: batches that fail for a reason that may pass are kept on disk per
@@ -233,6 +235,25 @@ this release.
   and each new segment has its own allowance. Privacy masks exclude pictures. `wifi` means unmetered (`NWPathMonitor`: not
   cellular, a hotspot or Low Data Mode), decided for each frame. Session
   events carry `traceway.replay.images` and `traceway.replay.image_bytes`.
+- **Replay capture pacing**, the same rules on every Traceway mobile SDK: a
+  capture queue (`app.traceway.capture`) ticks every 200 ms and captures only
+  when something on screen may have changed (Core Animation's action lookup,
+  layout or drawing requests, touches, the keyboard, a screen appearing, a
+  scroll or animation under way, a last capture that differed). At most 5
+  captures a second (`fps` is held to 1–5, 5 by default, 0 or less is the
+  default), never queued (a tick during a capture is dropped), half the rate
+  each time a capture's own work is still under way at the next tick, down
+  to one a second (waiting for a busy main thread does not count), one step
+  down (to half the rate, never the floor) for a main-thread read over 8 ms,
+  back step by step, and at most 100 ms of main-thread reads in any second.
+  A settle capture follows a typing pause (300 ms), a scroll coming to rest,
+  a screen appearing and the keyboard done moving, so the replay shows the
+  typed text, where a list stopped and the new screen even at a low rate. The read runs at the end
+  of a run-loop pass, after Core Animation's commit; the rest runs off the
+  main thread. Single-line labels are measured once per text and font.
+  Session events carry `traceway.replay.capture_rate` (the median captures a
+  second) and `traceway.replay.dropped_captures`; the debug log reports the
+  capture time on the main thread and in all.
 - **Replay pictures on scrolling screens.** A clip carries the picture and
   glyph rules of what it shows instead of every rule still lingering from
   the last 30 seconds, and a streamed segment that would pass its 128 KiB of
@@ -319,8 +340,11 @@ this release.
   background, not under a debugger. With `captureMetrics: false` the watchdog
   runs for the issues alone.
 - **Log capture** (new in 2.1.0): on iOS 15+ the app's `NSLog`, `os_log` and `Logger`
-  lines are read from `OSLogStore(scope: .currentProcessIdentifier)` every 10
-  seconds and before an exception is recorded (`log.source: oslog`); option
+  lines are read from `OSLogStore(scope: .currentProcessIdentifier)` every
+  minute, when the app goes to the background and before an exception is
+  recorded (`log.source: oslog`). Each read opens a log store, which costs the
+  app CPU and memory: it was every 10 seconds before the field test measured
+  it; option
   `captureStdout` (off) tees standard output and error into console lines
   (`log.source: stdout` / `stderr`), writing every byte to the original
   descriptor first and never holding the writer up. The remote

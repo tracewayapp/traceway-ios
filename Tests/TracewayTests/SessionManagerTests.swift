@@ -233,4 +233,35 @@ final class SessionManagerTests: XCTestCase {
         m.check()
         XCTAssertEqual(events.last, "end:\(id)@\(left)")
     }
+
+    func testTheInactivityWindowCountsFromWhenTheAppLeftTheForeground() throws {
+        let store = StateStore(directory: nil)
+        let a = manager(store)
+        a.start()
+        let id = try XCTUnwrap(a.currentId)
+        // Idle in the foreground for 14 minutes, then the app goes to the
+        // background: the user was in it until then.
+        clock.advance(14 * 60_000)
+        a.paused()
+        let left = clock.now()
+        clock.advance(10 * 60_000)
+        a.check()
+        XCTAssertEqual(a.currentId, id, "15 minutes from the last tap, but 10 from leaving")
+        // Opened again 14 minutes after leaving: the session goes on.
+        a.stop()
+        clock.advance(4 * 60_000)
+        let b = manager(store)
+        b.start()
+        XCTAssertEqual(b.currentId, id)
+        XCTAssertEqual(events.last, "resume:\(id)")
+        // In a live process too, the window runs from leaving.
+        b.paused()
+        let leftAgain = clock.now()
+        clock.advance(SessionManager.defaultInactivityMs)
+        b.check()
+        XCTAssertNil(b.currentId)
+        XCTAssertEqual(events.last, "end:\(id)@\(leftAgain)")
+        XCTAssertGreaterThan(leftAgain, left)
+        b.stop()
+    }
 }

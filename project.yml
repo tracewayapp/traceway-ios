@@ -78,6 +78,7 @@ targets:
           - OTelTestSupport.swift
           - TracewayClientTests.swift
           - AppExitsClientTests.swift
+          - LogReadTests.swift
       - path: CI/DeviceTests
     dependencies:
       - target: TracewayExample

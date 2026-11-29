@@ -313,7 +313,7 @@ final class StartTests: XCTestCase {
                                                   overrides: overrides()))
         XCTAssertEqual(said("started (").first, "[Traceway] started (2.1.0) for https://cloud.tracewayapp.com: "
             + "errors and messages stream; console, network, navigation, userActions and custom wait on the device "
-            + "for an error or a capture (recordAllSessions: true streams them); replay on, 4 fps")
+            + "for an error or a capture (recordAllSessions: true streams them); replay on, up to 5 captures a second")
         XCTAssertTrue(Traceway.begin(token: "other", baseUrl: nil, options: options(TracewayOptions(debug: true)),
                                      overrides: overrides()) === client)
         XCTAssertEqual(said("already running"),

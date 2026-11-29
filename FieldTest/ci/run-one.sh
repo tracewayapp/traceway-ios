@@ -12,7 +12,8 @@
 #      and a wait until the gateway has been quiet for 5 s;
 #   6. with -fmRelaunchAfterMs <ms> among the extra arguments (SDK builds
 #      only): the app is opened again that long after the driver killed it,
-#      without the driver, as run <run id>-relaunch, and killed 20 s later.
+#      without the driver, as run <run id>-relaunch, sent to the background
+#      15 s later (another app comes to the front) and killed 12 s after that.
 #      Its start ends the session the killed app could not end; what it sends
 #      lands in this run's ledger slice. Pair it with -fmSessionInactivityMs
 #      below <ms>, so the killed session has expired by then.
@@ -133,8 +134,15 @@ if [ -n "$RELAUNCH_MS" ] && [ "$APP_ID" = "$SDK_APP_ID" ]; then
   xcrun simctl launch "$UDID" "$APP_ID" -fmRun "$RUN_ID-relaunch" -fmVariant "$VARIANT" -fmScenario "$SCENARIO" \
     -fmEvidence 0 -fmCampaign "${FM_CAMPAIGN:-manual}" -fmTarget "ios-simulator $SIM_NAME $SIM_RUNTIME" \
     ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "$RUN_DIR/relaunch.log" 2>&1 || true
-  sleep 20
+  sleep 15
+  # The standard ending: another app comes to the front (the SDK flushes, its
+  # metrics with the killed session's memory peak among them), 5 s, kill.
+  xcrun simctl launch "$UDID" com.apple.Preferences >> "$RUN_DIR/relaunch.log" 2>&1 || true
+  # Settings takes seconds to come up on a fresh Simulator: the flush needs
+  # its background time after that.
+  sleep 12
   xcrun simctl terminate "$UDID" "$APP_ID" >> "$RUN_DIR/relaunch.log" 2>&1 || true
+  xcrun simctl terminate "$UDID" com.apple.Preferences > /dev/null 2>&1 || true
   RELAUNCH_END=$(now_ms)
   curl -s -m 40 "$GATEWAY/ctl/quiet?run=$RUN_ID&ms=5000&timeout=30000" > "$RUN_DIR/relaunch-quiet.json" || true
   cat > "$RUN_DIR/relaunch.json" <<EOF2

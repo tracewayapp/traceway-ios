@@ -235,8 +235,9 @@ console's `minSeverity` setting (`info` by default) drops lines below it.
 
 On iOS 15 and later the SDK also reads what the app itself logs through the
 unified log (`NSLog`, `os_log`, `Logger`), with
-`OSLogStore(scope: .currentProcessIdentifier)`: every 10 seconds, and right
-before an exception is recorded, so the lines just before it are among its
+`OSLogStore(scope: .currentProcessIdentifier)`: every minute, when the app
+goes to the background (it may be killed there), and right before an
+exception is recorded, so the lines just before it are among its
 breadcrumbs (a `captureMessage` is not a failure and does not wait for a
 read). An exception waits at most half a second for that read, and
 exceptions captured while a read runs share it; lines found later still go
@@ -297,8 +298,9 @@ There is no `setUser`: `user.id` is an attribute like any other. At most 64
 attributes are kept. `Traceway.instanceId` (`service.instance.id`) and
 `Traceway.currentSessionId` (`session.id`) name this installation and session.
 
-A session ends after 15 minutes without activity or an hour in all; a restart
-or a return from the background inside that time goes on with it. Going to
+A session ends 15 minutes after the user's last activity or the app leaving the
+foreground, whichever came later, or after an hour in all; a restart or a
+return from the background inside that time goes on with it. Going to
 the background and `Traceway.flush` send `traceway.session.update` with the
 session's counters (the replay budget used, picture bytes) and keep them with
 the session on disk, with its memory peak. The app is usually killed in the
@@ -604,8 +606,13 @@ TracewayOptions(screenCapture: true)
 ### Wireframe
 
 The replay is a wireframe only: no screenshot and no video of the screen is
-ever recorded. Up to `fps` times a second (4 by default) the SDK walks the
-app's windows and turns what they show into HTML: views with their background
+ever recorded. When something on screen may have changed, at most `fps` times
+a second (5 by default, at most 5) and less often when captures fall behind
+(at most 100 ms of the main thread in any second), the SDK walks the app's
+windows at the end of a run-loop pass and turns what they show into HTML;
+the rest of the work runs off the main thread. A screen appearing, a pause in
+typing (300 ms) and a scroll coming to rest get a capture at once, whatever
+the pace. Views with their background
 colors, gradients, corners, borders, shadows, opacity, clipping, transforms
 and scroll positions; labels with their font size, weight, style and color,
 alignment, line breaking and rich text runs; buttons, text fields and text
@@ -867,7 +874,7 @@ Swift 6); `collection` must hold JSON values only.
 | `attributes` | `[:]` | Attributes attached to every record |
 | `screenCapture` | `false` | Record a wireframe replay |
 | `replayImages` | `.always` | Most the replay may do with pictures: `.off`, `.wifi`, `.always` (see [Images](#images)) |
-| `fps` | `4` | Most wireframe frames captured per second (1–15) |
+| `fps` | `5` | Most wireframe captures per second (1–5; more is held to 5). The screen is captured only when it may have changed |
 | `maxBufferFrames` | `150` | Frames in the replay ring; the upper bound of every clip |
 | `persistToDisk` | `true` | Keep state and undelivered telemetry on disk; record hard crashes |
 | `captureLogs` | `true` | Record log lines: `Traceway.log`, the unified log (iOS 15+), and `print` with `captureStdout` |
@@ -1086,7 +1093,7 @@ and `screen.density`.
 The API has the names of the browser, Android and Flutter SDKs. Where iOS differs, it is for these reasons:
 
 - **Start**: `Traceway.initialize(token:baseUrl:options:)`, because Swift keeps `Traceway.init(…)` for initializers. The browser and Android call it `init`, Flutter `run`; `token` and `baseUrl` (Traceway Cloud by default) are named as on the other SDKs, and are parameters as on Flutter (the browser and Android take them in the options). It returns the `TracewayClient`, or nil when the settings are invalid (logged, not thrown); no token starts standalone.
-- **Frame rate**: `fps` is 4 by default and at most 15 (the wireframe walk runs on the main thread); Android records up to 30, Flutter up to 59.
+- **Frame rate**: at most 5 captures a second (`fps`, 5 by default, 1–5), and only when the screen may have changed, by the capture rules every Traceway mobile SDK follows. A screen appearing, a pause in typing and a scroll coming to rest get a capture at once, whatever the pace. The wireframe walk runs on the main thread, so its reads use at most 100 ms of it in any second.
 - **Masks** belong to views: the `UIView.tracewayMask` property and the SwiftUI modifier `.tracewayMask(_:)`. The marker that needs no code is the `accessibilityIdentifier` (`traceway-mask`, `traceway-blank`), where the browser uses CSS classes, Android `android:tag` / `testTag` and Flutter a `ValueKey`; it works for UIKit views only. `TracewayMaskMode.blank(color:)` takes a `UIColor`.
 - **Seconds**: `flush(timeout:)` waits at most `timeout` seconds (`TimeInterval`, the Swift idiom; 10 by default, as on Android), where the browser, Android and Flutter take milliseconds. On the main thread it waits at most 2 seconds whatever the timeout, as on Android: a longer block is a hang the system may end the app for.
 - **Exit reasons** come from MetricKit and a next-launch heuristic, where Android reads `ApplicationExitInfo`: a crash MetricKit saw is a `NativeCrash` issue only when the signal handler did not record it, a watchdog termination is `WatchdogTermination` (Android's ANR is `ApplicationNotResponding`), and out-of-memory exits are a heuristic count (`app.oom`) because iOS reports none. MetricKit delivers at the next launch on iOS 15+ and up to a day later on iOS 14.

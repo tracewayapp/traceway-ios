@@ -1,4 +1,5 @@
 import Foundation
+import TracewaySignalSupport
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -22,8 +23,16 @@ struct WireframeFrame {
 /// mutations. The dashboard replays it with the same player as a browser
 /// session.
 ///
-/// On iOS the screen is captured on the main thread up to `fps` times a
-/// second. Frames share the nodes that did not change, and a frame that
+/// On iOS the capture keeps the rules of `CapturePacer`: a queue of its
+/// own (`app.traceway.capture`) ticks every 200 ms and decides; a capture
+/// happens only when something on screen may have changed (a layer
+/// property, layout or drawing, a touch, a scroll or animation under way, or
+/// a last capture that differed from the one before), at most `fps` (1–5)
+/// times a second, never queued, slower when it falls behind, and within a
+/// main-thread time bank. Its one main-thread part is the read of the view
+/// tree into immutable nodes, at the end of a run-loop pass (after Core
+/// Animation's commit), not from a timer in the middle of the app's UI
+/// work; keeping the frame runs on the capture queue. Frames share the nodes that did not change, and a frame that
 /// shows the same as the last is not kept, so the ring of the last
 /// `maxFrames` frames stays small. A clip is assembled when it is asked
 /// for: a full snapshot of the screen as it was when the clip starts, then
@@ -47,6 +56,9 @@ final class WireframeRecorder: ReplaySource {
     private var maskInputs = true
     private var images: TracewayImagePolicy = .off
     private var resetRequested = false
+    /// Counts the times the frames held were dropped (a stricter setting):
+    /// a frame read before a drop is not kept after it.
+    private var generation = 0
 
     static let maxPointers = 4000
     static let moveIntervalMs: Int64 = 50
@@ -59,8 +71,31 @@ final class WireframeRecorder: ReplaySource {
     /// The capture behind the frames, made at the first tick. Main thread
     /// only.
     private(set) var capture: WireframeCapture?
-    private var timer: Timer?
+    private var captureTimer: DispatchSourceTimer?
+    private var runLoopObserver: CFRunLoopObserver?
     private var observers: [NSObjectProtocol] = []
+    private let captureQueue = DispatchQueue(label: "app.traceway.capture", qos: .utility)
+    /// The start of the capture whose main-thread read is awaited.
+    private let readRequest = Locked<Int64?>(nil)
+    /// Capture queue only: `tw_screen_changes()` when the last capture
+    /// started, and whether that capture found the screen changed or moving.
+    private var changesAtLastCapture: UInt64 = .max
+    private var keepCapturing = false
+    /// Main thread: the last read saw a scroll or an animation under way.
+    private let sawMotion = Locked(false)
+    /// Main thread: the scroll views the last read saw moving, until they
+    /// have come to rest (then one settle capture).
+    private var movingScrollViews: [WeakScrollView] = []
+
+    private final class WeakScrollView {
+        weak var view: UIScrollView?
+        init(_ view: UIScrollView) { self.view = view }
+    }
+    /// Tests: called on the capture queue for each frame kept from a
+    /// paced capture, with whether that ran on the main thread.
+    var onCaptureProcessed: ((Bool) -> Void)?
+    /// Tests: called on the main thread for each read of the screen.
+    var onRead: (() -> Void)?
     private var keyboardFrame: CGRect?
     private var touchStarts: [Int: (x: Double, y: Double, ms: Int64)] = [:]
     private var captureSeconds: Double = 0
@@ -75,9 +110,13 @@ final class WireframeRecorder: ReplaySource {
     /// the main thread, before the recorder starts.
     var imageBudget: CollectionBudget?
 
-    init(maxFrames: Int = 150, fps: Int = 4, debug: Bool = false, now: @escaping () -> Int64 = Clock.nowMs) {
+    /// When captures happen, and how they keep up.
+    let pacer: CapturePacer
+
+    init(maxFrames: Int = 150, fps: Int = 5, debug: Bool = false, now: @escaping () -> Int64 = Clock.nowMs) {
         self.maxFrames = min(max(2, maxFrames), TracewayOptions.maxBufferFramesLimit)
-        self.fps = min(max(fps, 1), 15)
+        self.fps = CapturePacer.clampedFps(fps)
+        pacer = CapturePacer(fps: fps, bank: .shared)
         self.debug = debug
         self.now = now
     }
@@ -126,6 +165,7 @@ final class WireframeRecorder: ReplaySource {
 
     /// Forgets the frames and touches held. Called with the lock held.
     private func dropRecorded() {
+        generation += 1
         frames.removeAll()
         pointers.removeAll()
         lastMoveMs.removeAll()
@@ -136,7 +176,7 @@ final class WireframeRecorder: ReplaySource {
     /// held were dropped.
     private func captureAgain() {
         #if canImport(UIKit)
-        onMain { self.tick() }
+        onMain { self.captureNow() }
         #endif
     }
 
@@ -186,16 +226,39 @@ final class WireframeRecorder: ReplaySource {
 
     // MARK: - Frames
 
-    /// Keeps a captured frame, unless it shows the same as the last one.
-    func push(_ frame: WireframeFrame) {
+    /// Keeps a captured frame, unless it shows the same as the last one;
+    /// whether it was kept.
+    @discardableResult
+    func push(_ frame: WireframeFrame) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        return pushLocked(frame)
+    }
+
+    /// The same for a frame read while the frames were at `generation`:
+    /// nothing when they were dropped since.
+    private func push(_ frame: WireframeFrame, readAt generation: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard generation == self.generation else { return false }
+        return pushLocked(frame)
+    }
+
+    private func pushLocked(_ frame: WireframeFrame) -> Bool {
+        // A frame read before the last one kept (a blank pushed when the app
+        // left the foreground), or while in the background, is stale.
+        if paused { return false }
+        if let last = frames.last, frame.timestampMs < last.timestampMs { return false }
         if let last = frames.last, last.screen === frame.screen,
            last.width == frame.width, last.height == frame.height {
-            return
+            return false
         }
         frames.append(frame)
         if frames.count > maxFrames { frames.removeFirst(frames.count - maxFrames) }
+        return true
     }
+
+    var captureStats: CapturePacer.Stats? { pacer.stats }
+
+    func resetCaptureStats() { pacer.reset() }
 
     /// Nothing is on screen from now on: the app went to the background or
     /// the recorder stopped.
@@ -527,7 +590,8 @@ final class WireframeRecorder: ReplaySource {
     }
 
     private func startOnMain() {
-        guard isRunning, timer == nil else { return }
+        guard isRunning, captureTimer == nil else { return }
+        ScreenChangeHooks.install()
         let center = NotificationCenter.default
         observers.append(center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
@@ -539,7 +603,7 @@ final class WireframeRecorder: ReplaySource {
         ) { [weak self] _ in
             guard let self = self else { return }
             self.setPaused(false)
-            self.tick()
+            self.readNow()
         })
         observers.append(center.addObserver(
             forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
@@ -549,23 +613,54 @@ final class WireframeRecorder: ReplaySource {
         observers.append(center.addObserver(
             forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main
         ) { [weak self] _ in
+            tw_mark_screen_changed()
             self?.keyboardFrame = nil
         })
-        setPaused(UIApplication.shared.applicationState == .background)
-        let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { [weak self] _ in
-            self?.tick()
+        // The keyboard done moving changed the layout under it.
+        for name in [UIResponder.keyboardDidShowNotification, UIResponder.keyboardDidHideNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.screenChanged()
+            })
         }
-        timer.tolerance = 0.25 / Double(fps)
-        // `.common` keeps capturing while a scroll view tracks a finger.
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        // Typing: when it pauses, a settle capture shows what was typed.
+        for name in [UITextField.textDidChangeNotification, UITextView.textDidChangeNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self = self else { return }
+                tw_mark_screen_changed()
+                self.pacer.typed(atMs: self.now())
+            })
+        }
+        setPaused(UIApplication.shared.applicationState == .background)
+        // The read runs when the main run loop is about to wait: after the
+        // app's UI work of this pass and Core Animation's commit (order
+        // 2,000,000), in every mode, so also while a finger tracks a list.
+        let observer = CFRunLoopObserverCreateWithHandler(
+            kCFAllocatorDefault, CFRunLoopActivity.beforeWaiting.rawValue, true, 2_000_100
+        ) { [weak self] _, _ in
+            self?.readIfRequested()
+        }
+        if let observer = observer { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
+        runLoopObserver = observer
+        let timer = DispatchSource.makeTimerSource(queue: captureQueue)
+        let interval = DispatchTimeInterval.milliseconds(Int(CapturePacer.minIntervalMs))
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(20))
+        timer.setEventHandler { [weak self] in self?.captureTick() }
+        timer.resume()
+        captureTimer = timer
         if debug { NSLog("[Traceway] wireframe recorder started (up to %ldfps)", fps) }
-        tick()
+        // The first frame is there when `start` returns on the main thread.
+        captureNow()
     }
 
     private func stopOnMain() {
-        timer?.invalidate()
-        timer = nil
+        captureTimer?.cancel()
+        captureTimer = nil
+        if let observer = runLoopObserver {
+            CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+            CFRunLoopObserverInvalidate(observer)
+        }
+        runLoopObserver = nil
+        readRequest.value = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         keyboardFrame = nil
@@ -573,24 +668,108 @@ final class WireframeRecorder: ReplaySource {
     }
 
     private func keyboardChanged(_ note: Notification) {
+        tw_mark_screen_changed()
         guard let value = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue else { return }
         let frame = value.cgRectValue
         let screen = capture?.screenWindow?.screen.bounds
         keyboardFrame = frame.isEmpty || (screen.map { frame.minY >= $0.maxY } ?? false) ? nil : frame
     }
 
-    /// Captures a frame now, off the timer. Main thread only.
-    func captureNow() { tick() }
+    /// A screen appeared (a push, a pop, a presentation) or the keyboard is
+    /// done moving: a settle capture as soon as the main run loop is about
+    /// to wait, whatever the pace; the time bank and 5 a second still hold.
+    /// Main thread.
+    func screenChanged() {
+        tw_mark_screen_changed()
+        pacer.settle()
+        captureQueue.async { [weak self] in self?.captureTick() }
+    }
 
-    private func tick() {
+    /// Captures a frame now, outside the pace, and returns once it is kept.
+    /// Main thread only.
+    func captureNow() {
+        readNow()
+        captureQueue.sync {}
+    }
+
+    /// A tick of the capture clock, on the capture queue: the pacer
+    /// decides, and a capture asks the main thread for its read.
+    private func captureTick() {
+        lock.lock()
+        let active = running && !paused
+        lock.unlock()
+        guard active else { return }
+        let changes = UInt64(tw_screen_changes())
+        let dirty = changes != changesAtLastCapture || keepCapturing || sawMotion.value
+        let startMs = now()
+        guard pacer.tick(nowMs: startMs, dirty: dirty) == .capture else { return }
+        // Changes from now on are the next capture's.
+        changesAtLastCapture = changes
+        keepCapturing = false
+        readRequest.value = startMs
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
+    /// Main thread, at the end of a run-loop pass: the read a capture asked
+    /// for, then the rest on the capture queue.
+    private func readIfRequested() {
+        settleIfAtRest()
+        guard let startMs = readRequest.withValue({ request -> Int64? in
+            defer { request = nil }
+            return request
+        }) else { return }
+        let readAtMs = now()
+        let read = readScreen()
+        captureQueue.async { [weak self] in
+            guard let self = self else { return }
+            var kept = false
+            if let frame = read.frame { kept = self.push(frame, readAt: read.generation) }
+            // A screen that changed may go on changing (an update without a
+            // layer change of its own is caught by the capture after it).
+            if kept { self.keepCapturing = true }
+            let totalMs = Double(self.now() - startMs)
+            self.pacer.finished(readAtMs: readAtMs, mainMs: read.mainMs, totalMs: max(totalMs, read.mainMs))
+            self.onCaptureProcessed?(Thread.isMainThread)
+            self.reportCaptureTime()
+        }
+    }
+
+    /// The scroll views the last read saw moving have all come to rest:
+    /// one settle capture shows where they stopped. Main thread, at every
+    /// run-loop pass (a few property reads).
+    private func settleIfAtRest() {
+        guard !movingScrollViews.isEmpty else { return }
+        let moving = movingScrollViews.contains { box in
+            guard let view = box.view else { return false }
+            return view.isTracking || view.isDragging || view.isDecelerating
+        }
+        guard !moving else { return }
+        movingScrollViews = []
+        pacer.settle()
+    }
+
+    /// Reads the screen and keeps the frame, now (captureNow, a return to
+    /// the foreground, a stricter setting). Frames are kept on the capture
+    /// queue in the order they were read. Main thread only.
+    private func readNow() {
+        let read = readScreen()
+        guard let frame = read.frame else { return }
+        captureQueue.async { [weak self] in _ = self?.push(frame, readAt: read.generation) }
+    }
+
+    /// The one main-thread part of a capture: the view tree as immutable
+    /// nodes, and how long reading it took.
+    private func readScreen() -> (frame: WireframeFrame?, mainMs: Double, generation: Int) {
         lock.lock()
         let active = running && !paused
         let mask = maskInputs
         let policy = images
         let reset = resetRequested
         resetRequested = false
+        let generation = self.generation
         lock.unlock()
-        guard active else { return }
+        guard active else { return (nil, 0, generation) }
+        onRead?()
         let capture = self.capture ?? WireframeCapture()
         self.capture = capture
         if reset { capture.reset() }
@@ -604,12 +783,25 @@ final class WireframeRecorder: ReplaySource {
         } else {
             frame = capture.captureScreen(timestampMs: now(), href: screenName?(), keyboardFrame: keyboardFrame)
         }
-        captureSeconds += CFAbsoluteTimeGetCurrent() - started
-        captureCount += 1
-        if debug, captureCount % 100 == 0 {
-            NSLog("[Traceway] wireframe capture takes %.2f ms on average", captureSeconds / Double(captureCount) * 1000)
+        let seconds = CFAbsoluteTimeGetCurrent() - started
+        sawMotion.value = capture.sawMotion
+        if !capture.movingScrollViews.isEmpty {
+            movingScrollViews = capture.movingScrollViews.map { WeakScrollView($0) }
         }
-        if let frame = frame { push(frame) }
+        captureQueue.async { [weak self] in
+            self?.captureSeconds += seconds
+            self?.captureCount += 1
+        }
+        return (frame, seconds * 1000, generation)
+    }
+
+    /// The debug log's capture time (`M-SDK-4`): main thread and in all.
+    /// Capture queue.
+    private func reportCaptureTime() {
+        guard debug, captureCount > 0, captureCount % 100 == 0 else { return }
+        let stats = pacer.stats
+        NSLog("[Traceway] wireframe capture takes %.2f ms on average on the main thread, %.2f ms in all, %.1f captures/s, %ld dropped, %.2f ms waiting for the main run loop",
+              captureSeconds / Double(captureCount) * 1000, stats.totalMs, stats.medianRate ?? 0, stats.dropped, stats.waitMs)
     }
 
     /// Feeds the touches of an event the app received to the recording, as
@@ -617,6 +809,7 @@ final class WireframeRecorder: ReplaySource {
     /// `UIApplication.sendEvent` or `UIWindow.sendEvent` sees.
     func handle(_ event: UIEvent) {
         guard event.type == .touches, let touches = event.allTouches, isRunning else { return }
+        tw_mark_screen_changed()
         for touch in touches {
             // The keyboard is a neutral box: where its keys are pressed is
             // not recorded either.

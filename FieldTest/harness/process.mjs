@@ -29,7 +29,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixturesHash, journeyHash } from './hashes.mjs';
 import {
-  captureTimes, crashedBeforeEnd, logText, networkMetrics, probeMetrics, readJson, readJsonLines, round,
+  captureReports, captureTimes, crashedBeforeEnd, logText, networkMetrics, probeMetrics, readJson, readJsonLines, round,
   samplesFile, sessionFromMarkers, splitProbe, startupMetrics,
 } from './lib.mjs';
 
@@ -171,7 +171,14 @@ function buildRun(root, runId, planEntry, env) {
   Object.assign(metrics, networkMetrics(ledger, t0 && end ? (end - t0) / 1000 : 0));
   const processLog = readJsonLines(join(src, 'process.log.ndjson'));
   const capture = captureTimes(processLog);
-  if (capture.length) metrics['M-SDK-4'] = { averageMs: capture[capture.length - 1], reports: capture };
+  const reports = captureReports(processLog);
+  if (capture.length) {
+    const last = reports[reports.length - 1] || {};
+    metrics['M-SDK-4'] = {
+      averageMs: capture[capture.length - 1], reports: capture,
+      ...(last.totalMs !== undefined ? { mainMs: last.mainMs, totalMs: last.totalMs, rate: last.rate, dropped: last.dropped } : {}),
+    };
+  }
 
   const flags = new Set(['capture-mode']);
   for (const f of driver.flags || []) if (allowedFlags.has(f) && f !== 'late') flags.add(f);
@@ -239,7 +246,8 @@ function buildRun(root, runId, planEntry, env) {
   const checkpoints = readJson(join(src, 'checkpoints.json'), []);
   writeFileSync(join(dest, 'checkpoints.json'), JSON.stringify(checkpoints, null, 2) + '\n');
   writeFileSync(join(dest, 'app.log'), logText(readJsonLines(join(src, 'app.log.ndjson'))));
-  for (const name of ['driver.log', 'driver.json', 'actions.json', 'xcodebuild.log', 'host-samples.jsonl', 'runner.json',
+  // relaunch.json: when the harness opened the app again after the run (E-04, E-14's window).
+  for (const name of ['driver.log', 'driver.json', 'actions.json', 'xcodebuild.log', 'host-samples.jsonl', 'runner.json', 'relaunch.json',
     'fxlog-counts.json', 'quiet.json', 'ps-top.jsonl', 'autopilot.log', 'autopilot-app.log']) {
     if (existsSync(join(src, name))) copyFileSync(join(src, name), join(dest, name));
   }

@@ -14,6 +14,10 @@ on:
         description: 'Firebase Test Lab device (model=...,version=...)'
         type: string
         default: 'iphone15pro,version=17.5'
+      red_on_main:
+        description: "Also run the branch's new tests against main's SDK sources (the job passes when they fail)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +40,30 @@ jobs:
 
       - name: swift test
         run: swift test
+
+  # ---------------------------------------------------------------------------
+  # The proof that a branch's new tests catch what they test: they run
+  # against main's SDK sources and must fail, each of them. CI/red-on-main.txt
+  # lists the test files (written against main's API) and the tests. Manual
+  # only (`red_on_main`), on Linux. No secrets.
+  # ---------------------------------------------------------------------------
+  red-on-main:
+    name: New tests against main (must fail)
+    if: github.event_name == 'workflow_dispatch' && inputs.red_on_main
+    runs-on: ubuntu-latest
+    container: swift:6.3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run the new tests on main's sources
+        run: CI/red-on-main.sh
+
+      # The pacing branch's own regressions, against the pacer the full
+      # benchmark measured (main has no pacer to run them against).
+      - name: Run the new pacing tests on 239faa5's sources
+        run: RED_BASE=239faa5 RED_LIST=CI/red-on-239faa5.txt CI/red-on-main.sh
 
   # ---------------------------------------------------------------------------
   # Fast logic suite on the macOS host + iOS compile verification. No secrets.

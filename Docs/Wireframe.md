@@ -5,9 +5,10 @@ Flutter SDKs document theirs under the same headings in `docs/wireframe.md`.
 
 ## Overview
 
-With `screenCapture: true` the SDK records the screen as a wireframe: up to
-`fps` times a second (4 by default, at most 15) it walks the app's windows on
-the main thread and turns what they show into an HTML document. What changes
+With `screenCapture: true` the SDK records the screen as a wireframe: when
+something on screen may have changed, at most `fps` times a second (5 by
+default, at most 5), it walks the app's windows on the main thread and turns
+what they show into an HTML document. What changes
 from one frame to the next becomes an rrweb mutation, so the dashboard
 replays an iOS session with the same rrweb player as a browser session.
 
@@ -36,9 +37,36 @@ image views show (see [Images](#images)).
 
 ## Pipeline
 
-roots → walk → convert → VNodes (stable ids, shared unchanged subtrees) →
-CSS → diff → rrweb events
+pace → roots → walk → convert → VNodes (stable ids, shared unchanged
+subtrees) → CSS → diff → rrweb events
 
+0. **Pace** (`CapturePacer`, the same rules on every Traceway mobile SDK):
+   the capture queue (`app.traceway.capture`) ticks every 200 ms. A tick
+   captures only when the screen may have changed since the last capture:
+   Core Animation looked up an action for a layer property, a layer asked
+   for layout or drawing (`ScreenChangeHooks`), a touch, the keyboard or a
+   screen appearing, a scroll view or animation under way at the last
+   capture, or a last capture that differed from the one before (so a scroll
+   always ends with a capture of where it stopped). At most `fps` (1–5)
+   captures a second, never queued: a tick while a capture is under way is
+   dropped. A capture whose own work (the read and the capture queue's
+   part) is still under way at the next tick doubles the interval, down to
+   1 a second; the time a capture waits for a busy main thread to be about
+   to wait does not count. A main-thread read over 8 ms is one step down
+   only (to at most twice the base interval, never the floor); each capture
+   that keeps up halves the way back. The reads may use at most 100 ms of
+   any second (the time bank). Settle captures come at the next tick the
+   bank allows, whatever the interval but at most 5 a second: 300 ms after
+   the last keystroke, when the scroll views a capture saw moving have all
+   come to rest, and when a screen appears or the keyboard is done moving
+   (then at once, when the main run loop is next about to wait). The read itself, steps 1 to 5, is the capture's one main-thread
+   part: it runs when the main run loop is about to wait, after the app's UI
+   work and Core Animation's commit; keeping the frame runs on the capture
+   queue, the diff and serialisation when a clip is assembled, on the
+   replay queue. Session events carry the median capture rate
+   (`traceway.replay.capture_rate`) and the dropped ticks
+   (`traceway.replay.dropped_captures`); the debug log reports the capture
+   time on the main thread and in all every 100 captures.
 1. **Roots**: `WireframeRoots.visibleWindows()` takes the windows of the
    foreground scene (active, else inactive), drops hidden, transparent,
    zero-width and keyboard windows, and sorts them by window level, then by
@@ -289,7 +317,8 @@ gzipped, to `/api/recordings`; an exception's clip carries its
 
 | Limit | Value |
 |---|---|
-| frames per second | `fps`, 1–15 (default 4); a frame is kept only when the screen changed |
+| captures per second | `fps`, 1–5 (default 5; 0 or less is 5); only when the screen may have changed, slower when captures fall behind; a capture at once, whatever the pace, when a screen appears, typing pauses (300 ms) or a scroll comes to rest; a frame is kept only when the screen changed |
+| main-thread time | at most 100 ms of capture reads in any second; a capture whose own work takes longer than its interval doubles the interval (down to 1 a second); a read over 8 ms is one step down (to at most twice the base interval); waiting for a busy main thread does not count |
 | frame ring | `maxBufferFrames` (default 150) |
 | nodes per frame / depth | 3,000 / 128 |
 | rich text runs per label | 50 |

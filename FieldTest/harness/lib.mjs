@@ -183,12 +183,24 @@ export function logText(entries) {
     .join('\n') + '\n';
 }
 
-/** The SDK's self-reported capture time (M-SDK-4) from its debug lines. */
+/** The SDK's self-reported capture time (M-SDK-4) from its debug lines: on the main thread. */
 export function captureTimes(entries) {
+  return captureReports(entries).map((r) => r.mainMs);
+}
+
+/**
+ * The capture reports of the debug log, every 100 captures: main-thread and total ms on average, and from SDKs
+ * that pace their captures (`… on the main thread, 3.10 ms in all, 4.8 captures/s, 2 dropped`) the median rate and
+ * the dropped ticks.
+ */
+export function captureReports(entries) {
   const out = [];
   for (const entry of entries) {
-    const match = /wireframe capture takes ([\d.]+) ms on average/.exec(entry.eventMessage || '');
-    if (match) out.push(Number(match[1]));
+    const text = entry.eventMessage || '';
+    const match = /wireframe capture takes ([\d.]+) ms on average/.exec(text);
+    if (!match) continue;
+    const paced = /on the main thread, ([\d.]+) ms in all, ([\d.]+) captures\/s, (\d+) dropped/.exec(text);
+    out.push({ mainMs: Number(match[1]), ...(paced ? { totalMs: Number(paced[1]), rate: Number(paced[2]), dropped: Number(paced[3]) } : {}) });
   }
   return out;
 }
