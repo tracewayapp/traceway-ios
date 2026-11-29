@@ -257,6 +257,24 @@ final class TracewayReplayTests: XCTestCase {
         XCTAssertEqual(mode(of: engine), .buffer, "the session ended")
     }
 
+    /// React Native names the new session and then applies its settings. A
+    /// session outside the sample that follows a streamed one uploads
+    /// nothing for the moment in between.
+    func testASessionOutsideTheSampleUploadsNothingAfterAStreamedOne() throws {
+        let clock = ManualClock()
+        let engine = try XCTUnwrap(start(clock: clock))
+        stream("s1")
+        clock.advance(4000)
+        setSession("s2")
+        clock.advance(1)
+        TracewayReplay.apply(mode: "stream", maxAgeMs: 600_000, sessionSampled: false, maskAllInputs: true, images: "off")
+        XCTAssertEqual(mode(of: engine), .buffer)
+        XCTAssertTrue(drained())
+        XCTAssertEqual(uploadedIndexes("s1"), [0])
+        XCTAssertEqual(uploadedIndexes("s2"), [], "nothing of the session outside the sample")
+        XCTAssertEqual(server.segments.count, 1)
+    }
+
     func testSwitchingTheSessionCutsTheOldOnesLastSegmentAndRestartsTheIndex() {
         let clock = ManualClock()
         start(clock: clock)

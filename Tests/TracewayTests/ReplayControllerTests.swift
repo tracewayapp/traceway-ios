@@ -297,6 +297,69 @@ final class ReplayControllerTests: XCTestCase {
         XCTAssertEqual(onQueue { c.mode }, .buffer)
     }
 
+    /// A session outside the replay sample that follows a streamed one: the
+    /// client names it (`onSessionStart`) before it applies its mode, so
+    /// for a moment it has the mode of the session before it. Nothing of it
+    /// is uploaded for that.
+    func testASessionOutsideTheSampleUploadsNothingAfterAStreamedOne() {
+        let clock = ManualClock()
+        let source = ClipSource()
+        let c = controller(clock)
+        onQueue {
+            c.attach(source)
+            c.apply(.stream, maxAgeMs: 600_000)
+        }
+        clock.advance(4000)
+        onQueue {
+            session = nil
+            c.onSessionEnd("s1")
+            session = "s2"
+            c.onSessionStart()
+        }
+        clock.advance(1)
+        onQueue { c.apply(.stream, maxAgeMs: 600_000, sessionSampled: false) }
+        XCTAssertEqual(onQueue { c.mode }, .buffer)
+        XCTAssertTrue(drain(c))
+        XCTAssertEqual(uploaded().map { $0["sessionId"] }, ["s1"], "nothing of the session outside the sample")
+        XCTAssertEqual(source.captures.count, 1)
+        // It buffers: its exception gets a clip, and no part of the session
+        // goes up beside it.
+        clock.advance(2000)
+        XCTAssertTrue(onQueue { c.flush(lookbackMs: 30_000, exceptionId: "e1") })
+        XCTAssertTrue(drain(c))
+        XCTAssertEqual(uploaded().count, 2)
+        XCTAssertEqual(uploaded().last?["exceptionId"], "e1")
+        XCTAssertEqual(source.captures.last?.since, clock.now() - 30_000, "the exception's whole window")
+    }
+
+    /// A sampled session that follows a streamed one streams on from its
+    /// own start, and what it recorded goes up when the stream ends.
+    func testASampledSessionAfterAStreamedOneKeepsItsFirstSegment() {
+        let clock = ManualClock()
+        let source = ClipSource()
+        let c = controller(clock)
+        onQueue {
+            c.attach(source)
+            c.apply(.stream, maxAgeMs: 600_000)
+        }
+        clock.advance(4000)
+        onQueue {
+            session = nil
+            c.onSessionEnd("s1")
+            session = "s2"
+            c.onSessionStart()
+            c.apply(.stream, maxAgeMs: 600_000, sessionSampled: true)
+        }
+        let began = clock.now()
+        clock.advance(3000)
+        // The stream ends (the trigger's time is over): the session's tail.
+        onQueue { c.apply(.buffer, maxAgeMs: 600_000, sessionSampled: true) }
+        XCTAssertTrue(drain(c))
+        XCTAssertEqual(uploaded().map { $0["sessionId"] }, ["s1", "s2"])
+        XCTAssertEqual(source.captures.last?.since, began)
+        XCTAssertEqual(source.captures.last?.until, began + 3000)
+    }
+
     func testTheLastStreamedSegmentBelongsToTheSessionThatEnded() {
         let clock = ManualClock()
         let c = controller(clock)

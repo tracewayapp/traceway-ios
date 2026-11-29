@@ -433,6 +433,11 @@ this release.
   config, the stored session and the exit ledger gone): that run keeps its
   state in memory and counts no `app.user`. A file that still cannot be read a
   week after it was written is given up.
+- **A session outside the replay sample uploads no segment** when it
+  follows a streamed one. It did for the moment between its start and its
+  own settings: one segment with a full snapshot, in the client and in
+  `TracewayReplay` when the session is named before its settings are
+  applied, as the React Native SDK does.
 - **Crash safety**: coordinates and sizes that are not finite (a view under a
   transform that cannot be inverted) no longer trap; a MetricKit crash with a
   stack of hundreds of frames is read without recursion (it overflowed the
