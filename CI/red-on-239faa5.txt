@@ -1,9 +1,0 @@
-# CI/red-on-main.sh with RED_BASE=239faa5: the pacing branch's own
-# regressions, run against the branch as it was at 239faa5 (the commit the
-# full benchmark FT-20261129-B measured). Same format as CI/red-on-main.txt;
-# every test listed must fail there.
-
-# A capture waiting for a busy main thread counted as a slow capture: the
-# rate fell and the replay lagged behind screen changes.
-file HEAD Tests/TracewayTests/CapturePacerWaitTests.swift
-test CapturePacerWaitTests.testANavigationThatKeepsTheMainThreadBusyGetsACaptureSoonAfterItAndKeepsTheRate
