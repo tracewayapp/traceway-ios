@@ -246,7 +246,8 @@ function buildRun(root, runId, planEntry, env) {
   const checkpoints = readJson(join(src, 'checkpoints.json'), []);
   writeFileSync(join(dest, 'checkpoints.json'), JSON.stringify(checkpoints, null, 2) + '\n');
   writeFileSync(join(dest, 'app.log'), logText(readJsonLines(join(src, 'app.log.ndjson'))));
-  for (const name of ['driver.log', 'driver.json', 'actions.json', 'xcodebuild.log', 'host-samples.jsonl', 'runner.json',
+  // relaunch.json: when the harness opened the app again after the run (E-04, E-14's window).
+  for (const name of ['driver.log', 'driver.json', 'actions.json', 'xcodebuild.log', 'host-samples.jsonl', 'runner.json', 'relaunch.json',
     'fxlog-counts.json', 'quiet.json', 'ps-top.jsonl', 'autopilot.log', 'autopilot-app.log']) {
     if (existsSync(join(src, name))) copyFileSync(join(src, name), join(dest, name));
   }
