@@ -633,9 +633,9 @@ final class ReplayEngine {
                 guard let began = touches.removeValue(forKey: key) else { continue }
                 let tap = TapGesture.isTap(
                     dx: Double(point.x - began.start.x), dy: Double(point.y - began.start.y),
-                    durationMs: Int64(((touch.timestamp - began.time) * 1000).rounded())
+                    durationMs: millisecondsSaturating(touch.timestamp - began.time)
                 )
-                if tap { report(tapAt: point, in: window, view: touch.view) }
+                if tap { report(tapAt: point, in: window, view: touch.view, event: event) }
             case .cancelled:
                 touches.removeValue(forKey: key)
             default:
@@ -645,9 +645,11 @@ final class ReplayEngine {
         if touches.count > 32 { touches.removeAll() }
     }
 
-    private func report(tapAt point: CGPoint, in window: UIWindow, view: UIView?) {
+    private func report(tapAt point: CGPoint, in window: UIWindow, view: UIView?, event: UIEvent) {
         guard let handler = ReplayEngine.tapHandler.value else { return }
-        let path = UIViewPath.at(point, in: window) ?? view.map { UIViewPath(leaf: $0) }
+        // Found with the tap's own event, as the client finds it: an app's
+        // `hitTest(_:with:)` that unwraps its event traps on nil.
+        let path = TouchTracker.path(at: point, in: window, view: view, event: event)
         let target = path.flatMap { describeTap($0) }
         handler(TracewayTap(
             x: Double(point.x), y: Double(point.y),

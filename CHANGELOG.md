@@ -443,8 +443,11 @@ this release.
   transform that cannot be inverted) no longer trap; a MetricKit crash with a
   stack of hundreds of frames is read without recursion (it overflowed the
   queue's stack, and past about 250 frames the payload was dropped); a tap's
-  hit test is made with the tap's event, never nil; a hang that ended just
-  as it was noticed no longer comes back as a fatal hang at the next start.
+  hit test is made with the tap's event, never nil, also for
+  `TracewayReplay.onTap` (the React Native SDK's taps), where an app view
+  whose `hitTest(_:with:)` unwraps its event still trapped; a hang that ended
+  just as it was noticed no longer comes back as a fatal hang at the next
+  start.
 
 ## 0.1.0
 
