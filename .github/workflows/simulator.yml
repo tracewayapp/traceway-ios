@@ -46,7 +46,31 @@ jobs:
             -project TracewayCI.xcodeproj \
             -scheme TracewayCI \
             -destination "platform=iOS Simulator,name=${{ steps.sim.outputs.name }}" \
+            -skip-testing:TracewayExampleTests/AAStartProbeTests \
+            -skip-testing:TracewayExampleTests/ABReleaseReviewProbes \
             -resultBundlePath sim-results.xcresult
+
+      # TEMPORARY (release review, round 1): measurements, each in a process
+      # of its own. Lines that start with RR_PROBE are the results.
+      - name: Release review probes
+        if: always()
+        run: |
+          DEST="platform=iOS Simulator,name=${{ steps.sim.outputs.name }}"
+          xcodebuild test-without-building -project TracewayCI.xcodeproj -scheme TracewayCI -destination "$DEST" \
+            -only-testing:TracewayExampleTests/AAStartProbeTests \
+            -test-iterations 6 -test-repetition-relaunch-enabled YES 2>&1 | tee probe-start.log | grep -E "RR_PROBE|Test Case .*(passed|failed)|error:" || true
+          xcodebuild test-without-building -project TracewayCI.xcodeproj -scheme TracewayCI -destination "$DEST" \
+            -only-testing:TracewayExampleTests/ABReleaseReviewProbes 2>&1 | tee probe-misc.log | grep -E "RR_PROBE|Test Case .*(passed|failed)|error:" || true
+          xcodebuild test-without-building -project TracewayCI.xcodeproj -scheme TracewayCI -destination "$DEST" \
+            -only-testing:TracewayExampleTests/CrashSafetyTests/testABlockedMainThreadIsOneAppHangWithItsStack \
+            -test-iterations 15 2>&1 | tee probe-hang.log | grep -E "RR_PROBE|Test Case .*(passed|failed)|error:" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-review-probes
+          path: probe-*.log
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: always()

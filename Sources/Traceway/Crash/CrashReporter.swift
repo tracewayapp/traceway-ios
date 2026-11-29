@@ -21,6 +21,9 @@ enum CrashReporter {
         #if canImport(Darwin)
         let crashDir = CrashRecordStore.directory(base: baseDir)
         try? FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+        StartProbe.mark("crash: directory")
+        _ = BinaryImages.capture()
+        StartProbe.mark("crash: binary images scan")
         SignalHandler.install(
             crashPath: CrashRecordStore.crashFilePath(dir: crashDir),
             metadata: CrashRecordStore.buildMetadata(attributes: metadata, appVersion: appVersion),

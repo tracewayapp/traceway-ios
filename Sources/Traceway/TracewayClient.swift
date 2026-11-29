@@ -462,18 +462,23 @@ public final class TracewayClient: @unchecked Sendable {
             existing.supersede()
         }
         Log.debugEnabled = options.debug
+        StartProbe.mark("start: lock, shared")
         let client = try TracewayClient(token: token, baseUrl: baseUrl, options: options, overrides: overrides)
+        StartProbe.mark("start: TracewayClient.init")
         markStarted()
         if overrides == nil {
             client.vitals?.watchColdStart(sdkStartMs: sdkStartMs, processStartMs: AppVitals.processStartMonotonicMs())
         }
         let device = overrides?.deviceAttributes
             ?? DeviceInfoCollector.collectSync().merging(DeviceDimensions.collect()) { $1 }
+        StartProbe.mark("start: device info")
         client.queue.sync { client.startOnQueue(device: device) }
+        StartProbe.mark("start: queue.sync returned")
         sharedLock.lock()
         _shared = client
         sharedLock.unlock()
         client.installPlatformHooks()
+        StartProbe.mark("start: installPlatformHooks returned")
         if let host = overrides?.vitalsHost { client.vitals?.start(host: host) }
         if let source = overrides?.osLogSource, options.captureLogs {
             client.startLogCapture(OSLogReader(source: source, since: Date(timeIntervalSinceNow: -1)))
@@ -486,6 +491,7 @@ public final class TracewayClient: @unchecked Sendable {
         stateDirectory = stateDir
         store = StateStore(directory: stateDir, destination: routes.traceway?.key ?? routes.bufferDestination)
         store.load()
+        StartProbe.mark("queue: state store load")
         replay.budget.store = store
         replay.onBudgetDrop = { [weak self] in self?.scheduleHealth() }
         recordings.onFailure = { [weak self] in self?.onQueue { self?.scheduleHealth() } }
@@ -509,7 +515,9 @@ public final class TracewayClient: @unchecked Sendable {
 
         buildResource(device)
         metricsResource.value = resourceAttributes
+        StartProbe.mark("queue: instance id, cached config, resource")
         setUpOTel(stateDir)
+        StartProbe.mark("queue: setUpOTel (outbox claim, exporters, providers)")
 
         // Sessions always run: their id correlates records, samples and keys
         // trigger state. `sessions` only decides whether session records are
@@ -524,6 +532,7 @@ public final class TracewayClient: @unchecked Sendable {
         )
         sessions = manager
         manager.start()
+        StartProbe.mark("queue: session start")
 
         if let stateDir = stateDir {
             let persistence = BufferPersistence(directory: stateDir, destination: routes.bufferDestination)
@@ -547,6 +556,7 @@ public final class TracewayClient: @unchecked Sendable {
             }
         }
 
+        StartProbe.mark("queue: buffer restore")
         let diagnostics = diagnosticDirectory
         if diagnostics != nil {
             CrashReporter.discardUnscopedReports(support: supportDirectory(), state: stateDir)
@@ -555,6 +565,7 @@ public final class TracewayClient: @unchecked Sendable {
         let crashes = reportEarlierRuns(diagnostics)
         let fatalHang = reportFatalHang(diagnostics)
         checkLastRunExit(stateDir, crashRecorded: crashes > 0 || fatalHang)
+        StartProbe.mark("queue: earlier runs (crash files, hang, exit)")
 
         if remoteConfigEnabled, let endpoints = endpoints {
             let client = OpampClient(
@@ -585,6 +596,7 @@ public final class TracewayClient: @unchecked Sendable {
             client.start()
         }
 
+        StartProbe.mark("queue: opamp start")
         started = true
         if options.captureMetrics {
             let settings = control.settings
@@ -601,6 +613,7 @@ public final class TracewayClient: @unchecked Sendable {
         }
         outbox?.schedule(afterMs: 2000)
         tracewayOutbox?.schedule(afterMs: 2000)
+        StartProbe.mark("queue: metrics, settings, captures")
         if Log.debugEnabled { Log.debug(startDescription()) }
     }
 

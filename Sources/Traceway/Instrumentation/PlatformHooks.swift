@@ -22,16 +22,21 @@ extension TracewayClient {
         }
         guard !isTesting else { return }
         installProcessCapture()
+        StartProbe.mark("hooks: crash handler (signal, images, stdout)")
         #if canImport(ObjectiveC)
         NSExceptionHandler.install { exception in TracewayClient.shared?.captureFatalException(exception) }
         #endif
+        StartProbe.mark("hooks: NSException handler")
         installExitAndLogCapture()
+        StartProbe.mark("hooks: OSLog reader")
         #if canImport(UIKit)
         PlatformHooks.install(self)
         #endif
+        StartProbe.mark("hooks: UIKit (observers, swizzles, vitals, recorder)")
         #if canImport(URLSessionInstrumentation)
         if options.captureNetwork { NetworkInstrumentation.install() }
         #endif
+        StartProbe.mark("hooks: URLSession instrumentation (OTel)")
     }
 
     /// Why earlier runs ended (an `exit` marker, MetricKit) and the log
@@ -40,9 +45,11 @@ extension TracewayClient {
         if options.captureExitReasons, let directory = onQueueSync({ stateDirectoryForHooks }) {
             ExitMarker.install(directory: directory)
         }
+        StartProbe.mark("hooks: exit marker (queue.sync for the directory)")
         #if canImport(MetricKit) && os(iOS)
         if options.captureExitReasons, #available(iOS 14.0, *) { MetricKitSubscriber.install() }
         #endif
+        StartProbe.mark("hooks: MetricKit subscriber")
         #if canImport(OSLog)
         if options.captureLogs, #available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *) {
             startLogCapture(OSLogReader(source: OSLogStoreSource(), since: Date()))
@@ -112,6 +119,7 @@ final class PlatformHooks {
             current?.recorder?.stop()
             let hooks = PlatformHooks(client: client)
             current = hooks
+            StartProbe.mark("uikit: hooks object (recorder, vitals host)")
             hooks.addObservers()
             // The hang watchdog takes the main thread's stack from another
             // thread; it is noted here, on it.
@@ -119,6 +127,7 @@ final class PlatformHooks {
             client.runForeground(UIApplication.shared.applicationState != .background)
             client.screen.viewportProvider = PlatformHooks.viewport
             client.screen.viewport = PlatformHooks.viewport()
+            StartProbe.mark("uikit: observers, main stack, foreground, viewport")
             if !swizzled {
                 swizzled = true
                 UIApplication.tracewaySwizzleSendEvent()
@@ -128,8 +137,10 @@ final class PlatformHooks {
                 displaySwizzled = true
                 UIViewController.tracewaySwizzleDisplayStart()
             }
+            StartProbe.mark("uikit: swizzles")
             if let recorder = hooks.recorder { client.attachReplaySource(recorder) }
             client.vitals?.start(host: hooks.vitalsHost)
+            StartProbe.mark("uikit: vitals start (display link)")
             if client.options.debug, client.options.captureNavigation { hintSwiftUIScreens(client) }
         }
         if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }

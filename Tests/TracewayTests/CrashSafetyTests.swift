@@ -755,15 +755,31 @@ final class CrashSafetyTests: XCTestCase {
         BinaryImages.resetForTesting()
         let images = BinaryImages.capture()
         let mine = try XCTUnwrap(images.first { $0.loadAddr == UInt(bitPattern: #dsohandle) }?.name)
+        // What happened on the way, for the message of a failure.
+        let stackAsked = Locked(0), stackTaken = Locked(0), accepted = Locked(0)
         let client = try TracewayClient.start(
             token: "token", baseUrl: "https://traceway.example.com",
-            options: TracewayOptions(exportDelayMs: 50, appHangThresholdMs: 1000, reportHangsInDebug: true),
+            options: TracewayOptions(
+                exportDelayMs: 50,
+                beforeCapture: { error in
+                    if error.type == "AppHang" { accepted.withValue { $0 += 1 } }
+                    return true
+                },
+                appHangThresholdMs: 1000, reportHangsInDebug: true
+            ),
             overrides: TracewayTestOverrides(
                 transport: server,
                 deviceAttributes: ["os.name": "ios", "device.model": "iPhone15,2"],
-                vitalsHost: MainQueueVitalsHost()
+                vitalsHost: MainQueueVitalsHost(),
+                captureMainStack: {
+                    stackAsked.withValue { $0 += 1 }
+                    let stack = TracewayClient.mainThreadStack()
+                    if stack?.isEmpty == false { stackTaken.withValue { $0 += 1 } }
+                    return stack
+                }
             )
         )
+        let blockedAt = Date()
         runMainLoop(for: 0.6)
         // The main thread stays blocked until the watchdog has taken the
         // hang's stack: on a slow runner its thread may tick late, so a fixed
@@ -774,6 +790,8 @@ final class CrashSafetyTests: XCTestCase {
         while client.appHangs?.hangUnderWay != true && Date() < blockUntil {
             blockTheMainThread(seconds: 0.05)
         }
+        let blockedFor = Date().timeIntervalSince(blockedAt) - 0.6
+        let underWay = client.appHangs?.hangUnderWay == true
         blockTheMainThread(seconds: 0.3)
         runMainLoop(for: 0.5)
         client.appHangs?.settle()
@@ -782,7 +800,14 @@ final class CrashSafetyTests: XCTestCase {
             runMainLoop(for: 0.2)
             client.flush(timeout: 1)
         }
-        XCTAssertTrue(sent("Main thread blocked for"), "an AppHang was sent")
+        let answers = DispatchSemaphore(value: 0)
+        client.queue.async { answers.signal() }
+        let queueAnswers = answers.wait(timeout: .now() + 2) == .success
+        let trail = String(format: "blocked %.1f s, hang under way: %@, stack asked for %d times and taken %d, "
+            + "accepted %d, requests %d, the client's queue answers: %@", blockedFor, "\(underWay)", stackAsked.value,
+            stackTaken.value, accepted.value, server.requests.count, "\(queueAnswers)")
+        print("RR_PROBE hang \(trail)")
+        XCTAssertTrue(sent("Main thread blocked for"), "an AppHang was sent (\(trail))")
         let hangs = server.requests(to: "/api/otel/v1/logs").filter { request in
             var body = request.body
             if request.headers["Content-Encoding"] == "gzip", let plain = Gzip.decompress(body) { body = plain }
