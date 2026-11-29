@@ -354,7 +354,7 @@ final class AppVitals {
         watchdog = HangWatchdog(
             clock: uptimeMs,
             postToMain: { [weak self] task in self?.currentHost?.postToMain(task) ?? false },
-            schedule: { delay, task in scheduler.schedule(afterMs: delay, task) },
+            schedule: { delay, task in scheduler.scheduleWatchdog(afterMs: delay, task) },
             thresholdMs: hangThresholdMs,
             intervalMs: watchdogIntervalMs,
             excused: { [weak self] in !reportHangsWithDebugger && self?.currentHost?.debuggerAttached() == true },
