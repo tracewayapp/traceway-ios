@@ -479,11 +479,14 @@ final class UIKitWireframeTests: WireframeViewTestCase {
     }
 
     /// Spins the main run loop until `count` pictures are encoded.
-    private func waitForPictures(_ count: Int = 1) {
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline, capture.images.all.filter({ $0.css != nil }).count < count {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
+    /// Waits for the encodes the last capture asked for to publish their
+    /// pictures. For the encodes themselves, not for a time: they run on a
+    /// utility queue, which a busy CI runner keeps waiting for seconds, and
+    /// a deadline then ended the wait with nothing wrong.
+    private func waitForPictures(_: Int = 1) {
+        let published = expectation(description: "the pictures asked for are published")
+        capture.images.afterEncodes { published.fulfill() }
+        wait(for: [published], timeout: 300)
     }
 
     private func pictureRules(_ s: VNode) -> [String] {
