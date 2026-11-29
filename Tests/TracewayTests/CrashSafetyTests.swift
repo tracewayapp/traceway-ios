@@ -765,7 +765,16 @@ final class CrashSafetyTests: XCTestCase {
             )
         )
         runMainLoop(for: 0.6)
+        // The main thread stays blocked until the watchdog has taken the
+        // hang's stack: on a slow runner its thread may tick late, so a fixed
+        // 2.5 s block could end before it looks. At most 10 s: an SDK that
+        // never sees the hang still fails below.
+        let blockUntil = Date().addingTimeInterval(10)
         blockTheMainThread(seconds: 2.5)
+        while client.appHangs?.hangUnderWay != true && Date() < blockUntil {
+            blockTheMainThread(seconds: 0.05)
+        }
+        blockTheMainThread(seconds: 0.3)
         runMainLoop(for: 0.5)
         client.appHangs?.settle()
         let deadline = Date().addingTimeInterval(15)
