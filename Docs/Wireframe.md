@@ -317,8 +317,8 @@ gzipped, to `/api/recordings`; an exception's clip carries its
 
 | Limit | Value |
 |---|---|
-| captures per second | `fps`, 1–5 (default 5; 0 or less is 5); only when the screen may have changed, slower when captures fall behind; a frame is kept only when the screen changed |
-| main-thread time | at most 100 ms of capture reads in any second; a capture over 8 ms, or longer than its interval, doubles the interval (down to 1 a second) |
+| captures per second | `fps`, 1–5 (default 5; 0 or less is 5); only when the screen may have changed, slower when captures fall behind; a capture at once, whatever the pace, when a screen appears, typing pauses (300 ms) or a scroll comes to rest; a frame is kept only when the screen changed |
+| main-thread time | at most 100 ms of capture reads in any second; a capture whose own work takes longer than its interval doubles the interval (down to 1 a second); a read over 8 ms is one step down (to at most twice the base interval); waiting for a busy main thread does not count |
 | frame ring | `maxBufferFrames` (default 150) |
 | nodes per frame / depth | 3,000 / 128 |
 | rich text runs per label | 50 |

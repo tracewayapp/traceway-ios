@@ -610,7 +610,9 @@ ever recorded. When something on screen may have changed, at most `fps` times
 a second (5 by default, at most 5) and less often when captures fall behind
 (at most 100 ms of the main thread in any second), the SDK walks the app's
 windows at the end of a run-loop pass and turns what they show into HTML;
-the rest of the work runs off the main thread. Views with their background
+the rest of the work runs off the main thread. A screen appearing, a pause in
+typing (300 ms) and a scroll coming to rest get a capture at once, whatever
+the pace. Views with their background
 colors, gradients, corners, borders, shadows, opacity, clipping, transforms
 and scroll positions; labels with their font size, weight, style and color,
 alignment, line breaking and rich text runs; buttons, text fields and text
@@ -1091,7 +1093,7 @@ and `screen.density`.
 The API has the names of the browser, Android and Flutter SDKs. Where iOS differs, it is for these reasons:
 
 - **Start**: `Traceway.initialize(token:baseUrl:options:)`, because Swift keeps `Traceway.init(…)` for initializers. The browser and Android call it `init`, Flutter `run`; `token` and `baseUrl` (Traceway Cloud by default) are named as on the other SDKs, and are parameters as on Flutter (the browser and Android take them in the options). It returns the `TracewayClient`, or nil when the settings are invalid (logged, not thrown); no token starts standalone.
-- **Frame rate**: `fps` is 4 by default and at most 15 (the wireframe walk runs on the main thread); Android records up to 30, Flutter up to 59.
+- **Frame rate**: at most 5 captures a second (`fps`, 5 by default, 1–5), and only when the screen may have changed, by the capture rules every Traceway mobile SDK follows. A screen appearing, a pause in typing and a scroll coming to rest get a capture at once, whatever the pace. The wireframe walk runs on the main thread, so its reads use at most 100 ms of it in any second.
 - **Masks** belong to views: the `UIView.tracewayMask` property and the SwiftUI modifier `.tracewayMask(_:)`. The marker that needs no code is the `accessibilityIdentifier` (`traceway-mask`, `traceway-blank`), where the browser uses CSS classes, Android `android:tag` / `testTag` and Flutter a `ValueKey`; it works for UIKit views only. `TracewayMaskMode.blank(color:)` takes a `UIColor`.
 - **Seconds**: `flush(timeout:)` waits at most `timeout` seconds (`TimeInterval`, the Swift idiom; 10 by default, as on Android), where the browser, Android and Flutter take milliseconds. On the main thread it waits at most 2 seconds whatever the timeout, as on Android: a longer block is a hang the system may end the app for.
 - **Exit reasons** come from MetricKit and a next-launch heuristic, where Android reads `ApplicationExitInfo`: a crash MetricKit saw is a `NativeCrash` issue only when the signal handler did not record it, a watchdog termination is `WatchdogTermination` (Android's ANR is `ApplicationNotResponding`), and out-of-memory exits are a heuristic count (`app.oom`) because iOS reports none. MetricKit delivers at the next launch on iOS 15+ and up to a day later on iOS 14.
