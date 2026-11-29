@@ -362,6 +362,35 @@ this release.
 - `flush()` on the main thread waits at most 2 seconds whatever its timeout,
   as on Android.
 - `app.user.affected` counts `anr` and `oom`.
+- **`initialize` does not hold up the launch**: it returns once the crash
+  handlers and the UIKit hooks are in place and starts the rest (storage, the
+  device information, the OpenTelemetry pipeline, the session, the first
+  poll) on the SDK's queue. What the app records right after it is handled
+  after the start, in order; a request or an interaction begun meanwhile is a
+  real span. `currentSessionId` and `instanceId` no longer wait behind the
+  SDK's queue (read right after `initialize` they wait for the start, once).
+  `shutdown()` on the main thread waits at most 2 seconds, as `flush` does.
+- **Uploads while the server fails**: queued batches keep to their backoff
+  (10 s doubling to 5 minutes, or `Retry-After`) whatever asks for a drain; a
+  captured issue, a return to the foreground or a flush no longer posts the
+  failing batch again. A batch the server keeps failing no longer holds the
+  batches queued after it, and a throttled export (429) is not tried twice
+  more at once. Config polls have a floor: a server that asks for the state
+  in every answer is polled twice at once and then at the shortest interval,
+  and attribute changes ask for a poll twice a minute at most.
+- **A screen at rest uploads nothing while streaming**: a streamed segment is
+  uploaded only when something was recorded in its window (a change on
+  screen, a touch); the segment after a pause starts with a full snapshot.
+  A segment is 5 to 10 seconds whatever `maxBufferFrames` is.
+- **The main thread's time bank carries an overdraw**: a walk that takes
+  longer than 100 ms is paid back before the next one (a 300 ms walk is
+  followed by none for three seconds).
+- **Crash safety**: coordinates and sizes that are not finite (a view under a
+  transform that cannot be inverted) no longer trap; a MetricKit crash with a
+  stack of hundreds of frames is read without recursion (it overflowed the
+  queue's stack, and past about 250 frames the payload was dropped); a tap's
+  hit test is made with the tap's event, never nil; a hang that ended just
+  as it was noticed no longer comes back as a fatal hang at the next start.
 
 ## 0.1.0
 

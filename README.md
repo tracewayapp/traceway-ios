@@ -54,8 +54,10 @@ Cloud has it); on an older server stay on 0.1.x (see
 - **Any OpenTelemetry backend**: send logs, spans and metrics to an OpenTelemetry
   Collector, Grafana, Honeycomb or any OTLP/HTTP receiver, next to Traceway or
   without it
-- Telemetry that failed to send is kept on disk and retried; issues are written
-  to disk before they are sent
+- Telemetry that failed to send is kept on disk (up to 200 batches, for a
+  day) and retried with a backoff: 10 s after a failure, doubling to 5 minutes,
+  or as long as the server's `Retry-After` asks; issues are written to disk
+  before they are sent
 
 ## Requirements
 
@@ -161,10 +163,15 @@ names its screens: add `.tracewayScreen("/home")` to each screen's root view,
 or call `Traceway.recordNavigation` from your router (see
 [Naming screens](#naming-screens)). Without it, issues carry no screen.
 
-`initialize` reads the SDK's state and what earlier runs left (their crashes,
-a fatal hang, unsent records) on the calling thread before it returns, so
-`Traceway.tracer` and interactions work right away. At launch that time is
-part of the app's start, and of the `app.start.duration` it reports.
+`initialize` does not hold up the launch. On the calling thread it installs
+the crash and exception handlers and the UIKit hooks, and makes the tracer;
+then it returns. Reading the SDK's state and what earlier runs left (their
+crashes, a fatal hang, unsent records) and setting up the uploads happen on
+the SDK's own queue. What the app records right after `initialize` is handled
+after that start, in order, so nothing is lost; `Traceway.tracer` and
+interactions work right away. `Traceway.currentSessionId` and
+`Traceway.instanceId` are the only calls that wait for the start, and only
+when they are read before it is done.
 
 **Check it**: run the app with `TracewayOptions(debug: true)` and call
 `Traceway.captureMessage("Traceway works")`. It shows under **Issues** within
@@ -700,7 +707,10 @@ interactions with placeholders for its raster images.
 Set it in a rule's Signals tab on the dashboard, or in `collection`
 (`"replay": ["images": "always"]`). `TracewayOptions.replayImages` (`.always`
 by default) is the ceiling: `.off` keeps every image a placeholder whatever
-the rules say. The connection is checked for each frame. Images under a
+the rules say. The connection is checked for each frame. Only pictures follow
+the connection: everything else the SDK uploads (issues, logs, spans,
+metrics, the replay's wireframe, the config poll) goes out on any connection,
+cellular and Low Data Mode included. Images under a
 traceway mask are never included, also while an animation (a push, a pop, a
 sheet) moves the masked content. Session events carry `traceway.replay.images`
 (the policy at session start) and `traceway.replay.image_bytes`.
@@ -1109,7 +1119,7 @@ The API has the names of the browser, Android and Flutter SDKs. Where iOS differ
 - **Start**: `Traceway.initialize(token:baseUrl:options:)`, because Swift keeps `Traceway.init(…)` for initializers. The browser and Android call it `init`, Flutter `run`; `token` and `baseUrl` (Traceway Cloud by default) are named as on the other SDKs, and are parameters as on Flutter (the browser and Android take them in the options). It returns the `TracewayClient`, or nil when the settings are invalid (logged, not thrown); no token starts standalone.
 - **Frame rate**: at most 5 captures a second (`fps`, 5 by default, 1–5), and only when the screen may have changed, by the capture rules every Traceway mobile SDK follows. A screen appearing, a pause in typing and a scroll coming to rest get a capture at once, whatever the pace. The wireframe walk runs on the main thread, so the walks take at most 100 ms of it a second, and a walk that took longer is paid back before the next one (see [Wireframe](#wireframe)).
 - **Masks** belong to views: the `UIView.tracewayMask` property and the SwiftUI modifier `.tracewayMask(_:)`. The marker that needs no code is the `accessibilityIdentifier` (`traceway-mask`, `traceway-blank`), where the browser uses CSS classes, Android `android:tag` / `testTag` and Flutter a `ValueKey`; it works for UIKit views only. `TracewayMaskMode.blank(color:)` takes a `UIColor`.
-- **Seconds**: `flush(timeout:)` waits at most `timeout` seconds (`TimeInterval`, the Swift idiom; 10 by default, as on Android), where the browser, Android and Flutter take milliseconds. On the main thread it waits at most 2 seconds whatever the timeout, as on Android: a longer block is a hang the system may end the app for.
+- **Seconds**: `flush(timeout:)` waits at most `timeout` seconds (`TimeInterval`, the Swift idiom; 10 by default, as on Android), where the browser, Android and Flutter take milliseconds. On the main thread it waits at most 2 seconds whatever the timeout, as on Android: a longer block is a hang the system may end the app for. `shutdown()` waits the same 2 seconds there (10 elsewhere) and finishes in the background; from the call on `Traceway`'s calls do nothing.
 - **Exit reasons** come from MetricKit and a next-launch heuristic, where Android reads `ApplicationExitInfo`: a crash MetricKit saw is a `NativeCrash` issue only when the signal handler did not record it, a watchdog termination is `WatchdogTermination` (Android's ANR is `ApplicationNotResponding`), and out-of-memory exits are a heuristic count (`app.oom`) because iOS reports none. MetricKit delivers at the next launch on iOS 15+ and up to a day later on iOS 14.
 - **Log capture**: the unified log (`log.source: oslog`, iOS 15+) where Android rewrites `android.util.Log` calls (`logcat`) with its Gradle plugin; `print` only through the opt-in `captureStdout` tee, which redirects file descriptors (Android captures `System.out`/`System.err` streams).
 - **Properties**: `Traceway.instanceId` and `Traceway.currentSessionId` are static properties (`getInstanceId()` and `currentSessionId()` in the browser, `getInstanceId()` on Android and Flutter).
