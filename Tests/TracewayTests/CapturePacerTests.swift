@@ -201,6 +201,18 @@ final class CapturePacerTests: XCTestCase {
         XCTAssertEqual(pacer.intervalMs, 400)
     }
 
+    func testACaptureAbandonedWhenTheRecorderStopsIsNoLongerUnderWay() {
+        let pacer = CapturePacer(fps: 5)
+        XCTAssertEqual(pacer.tick(nowMs: 0, dirty: true), .capture)
+        XCTAssertEqual(pacer.tick(nowMs: 200, dirty: true), .busy, "its read has not come")
+        pacer.abandon()
+        XCTAssertEqual(pacer.tick(nowMs: 400, dirty: true), .capture)
+        // A read that was under way when the recorder stopped still finishes.
+        pacer.finished(readAtMs: 400, mainMs: 3, totalMs: 4)
+        XCTAssertEqual(pacer.stats.captures, 2)
+        XCTAssertEqual(pacer.tick(nowMs: 600, dirty: true), .capture)
+    }
+
     func testTheRecordersOfAProcessShareTheMainThreadsTimeBank() {
         let bank = MainThreadBank()
         let first = CapturePacer(fps: 5, bank: bank)

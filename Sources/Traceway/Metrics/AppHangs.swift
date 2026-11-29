@@ -182,6 +182,13 @@ final class AppHangMonitor {
         queue.sync {}
     }
 
+    /// Whether a hang is under way: its stack taken, the main thread still
+    /// blocked (tests).
+    var hangUnderWay: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return current != nil
+    }
+
     /// Under `lock`: queued in the order the hang changed.
     private func persistLocked(_ hang: AppHangReport) {
         guard let target = file else { return }

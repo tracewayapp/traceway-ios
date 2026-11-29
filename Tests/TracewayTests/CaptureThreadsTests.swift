@@ -72,10 +72,15 @@ final class CaptureThreadsTests: XCTestCase {
             _ = spin(upTo: 0.07) { false }
             recorder.captureNow()
         }
-        let clip = try XCTUnwrap(recorder.captureRecording(clipId: "order", sinceMs: started, untilMs: nil))
+        // No run-loop pass from here on, so no paced capture can add the last
+        // step again: the clip ends on what the recorder kept. It runs to a
+        // minute from now, so the last frame is in it even when it was read in
+        // the clip's own millisecond or the wall clock stepped back (`nil` ends
+        // the clip at the wall clock's now and leaves later frames out).
+        let clip = try XCTUnwrap(recorder.captureRecording(clipId: "order", sinceMs: started, untilMs: Clock.nowMs() + 60_000))
         // Time order and every mutation applying to the page as it is.
         let mirror = replay(clip.events)
-        XCTAssertTrue(mirror.screen.texts().contains("step 19"))
+        XCTAssertTrue(mirror.screen.texts().contains("step 19"), "the replay ends on the last frame read")
     }
 
     /// The field test's search-to-product step: a screen that appears is in
@@ -120,6 +125,44 @@ final class CaptureThreadsTests: XCTestCase {
         XCTAssertTrue(shown, "captured within 0.4 s, not at the next paced capture a second after the last")
     }
 
+    /// The replay turned off and on again (`ReplayController` stops and
+    /// starts the same recorder) while a capture waited for the main thread:
+    /// the recorder captures at its pace again, not only at its start.
+    func testARecorderStoppedWhileACaptureWaitsForTheMainThreadCapturesAgainAfterItStarts() throws {
+        let window: UIWindow
+        if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+            window = UIWindow(windowScene: scene)
+        } else {
+            window = UIWindow()
+        }
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        window.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 5)
+        let label = UILabel(frame: CGRect(x: 10, y: 40, width: 200, height: 30))
+        label.text = "first"
+        window.addSubview(label)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let recorder = WireframeRecorder(maxFrames: 50, fps: 5)
+        recorder.windows = { [window] }
+        recorder.start()
+        defer { recorder.stop() }
+        XCTAssertTrue(spin(upTo: 2) { recorder.bufferedFrameCount >= 1 })
+        // The screen changes while the main thread is busy past two ticks of
+        // the capture clock: the capture they ask for waits for the main thread.
+        label.text = "asked"
+        Thread.sleep(forTimeInterval: 0.5)
+        // The replay turns off before the main thread reads, and on again.
+        recorder.stop()
+        let started = Clock.nowMs()
+        recorder.start()
+        label.text = "after the restart"
+        let shown = spin(upTo: 5) {
+            let clip = recorder.captureRecording(clipId: "restart", sinceMs: started, untilMs: Clock.nowMs() + 60_000)
+            return clip.map { JSON.array($0.events).encoded().contains("after the restart") } ?? false
+        }
+        XCTAssertTrue(shown, "a paced capture after the restart")
+    }
+
     func testACaptureReadsOnTheMainThreadOnceAndKeepsTheFrameOffIt() throws {
         let window: UIWindow
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
@@ -149,14 +192,19 @@ final class CaptureThreadsTests: XCTestCase {
         defer { recorder.stop() }
         XCTAssertTrue(spin(upTo: 2) { recorder.bufferedFrameCount >= 1 })
         label.text = "after"
-        XCTAssertTrue(spin(upTo: 3) { !processed.isEmpty }, "a paced capture followed the change")
+        // A paced capture keeps the change; on a slow runner it may take
+        // seconds, so the wait is for that and not for a fixed time.
+        func shows(_ text: String) -> Bool {
+            let clip = recorder.captureRecording(clipId: "after", sinceMs: started, untilMs: Clock.nowMs() + 60_000)
+            return clip.map { JSON.array($0.events).encoded().contains("\"\(text)\"") } ?? false
+        }
+        XCTAssertTrue(spin(upTo: 15) { shows("after") && !processed.isEmpty }, "a paced capture kept the change")
         XCTAssertFalse(readOffMain, "the screen is read on the main thread")
         XCTAssertEqual(processed.first, false, "the frame is kept on the capture queue")
         // One read at the start, then one per paced capture (one may be under way).
         XCTAssertGreaterThanOrEqual(reads, 1 + processed.count)
         XCTAssertLessThanOrEqual(reads, 2 + processed.count)
-        let clip = try XCTUnwrap(recorder.captureRecording(clipId: "after", sinceMs: started, untilMs: nil))
-        XCTAssertTrue(JSON.array(clip.events).encoded().contains("\"after\""))
+        XCTAssertTrue(shows("after"))
         XCTAssertGreaterThan(recorder.captureStats?.captures ?? 0, 0)
     }
 }
