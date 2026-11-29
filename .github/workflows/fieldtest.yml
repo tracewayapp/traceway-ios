@@ -7,6 +7,7 @@ name: Field test
 #   gh workflow run fieldtest.yml -f mode=pace
 #   gh workflow run fieldtest.yml -f mode=plan -f scenario=S6 -f evidence=stream-img
 #   gh workflow run fieldtest.yml -f mode=plan -f jobs='[{"scenario":"S1","ref":"main","variants":"off,stream-img","tag":"abmain"},{"scenario":"S1","variants":"off,stream-img","tag":"abperf"}]'
+#   gh workflow run fieldtest.yml -f mode=plan -f jobs='[{"scenario":"S1+S3","variants":"off,core,stream-img","repetitions":1,"warmup":0,"evidence":"none"}]'
 #
 # `jobs` (plan mode) runs one job per entry, each on its own runner: a
 # scenario with its own variants, repetitions, warm-up, evidence, extra
@@ -106,8 +107,9 @@ jobs:
           if env["MODE"] != "plan":
               jobs = [entry(env["MODE"])]
           elif env["JOBS"].strip():
+              # A scenario, or scenarios one after another in each variant (S1+S3).
               jobs = [entry(j["scenario"], j) for j in json.loads(env["JOBS"])
-                      if re.fullmatch(r"S[0-9][A-Za-z0-9-]*", str(j.get("scenario", "")))]
+                      if re.fullmatch(r"S[0-9][A-Za-z0-9-]*(\+S[0-9][A-Za-z0-9-]*)*", str(j.get("scenario", "")))]
           else:
               jobs = [entry(s) for s in re.split(r"[,\s]+", env["SCENARIO"]) if re.fullmatch(r"S[0-9][A-Za-z0-9-]*", s)]
           if not jobs:

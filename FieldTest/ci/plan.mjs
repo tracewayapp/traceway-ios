@@ -1,5 +1,6 @@
 // node plan.mjs --mode <build|smoke|pace|plan> --scenario S6 --variants off,off2,core,buffer,stream-img
 //               --repetitions 5 [--warmup 1] [--evidence stream-img,buffer] [--seed 1112970949]
+//      (--scenario S1+S3: each variant in turn plays the scenarios one after another, a quick job)
 //               [--extra "-fmToolkit stack"] [--tag stack]
 //
 // The runs of one job, in order (03-MEASUREMENT.md §5.2): a block is one
@@ -87,6 +88,22 @@ if (mode === 'smoke') {
   if (part.platforms && !part.platforms.includes('ios')) throw new Error(`${scenario} is not run on iOS (${part.platforms})`);
   if (part.tiers && !part.tiers.includes('ci')) throw new Error(`${scenario} needs a live Traceway (tiers ${part.tiers})`);
   add(scenario, part.variant || 'stream-img', null, 0, true);
+} else if (scenario.includes('+')) {
+  // A quick job (FT-20261129-Q, QUICK-BENCH.md): the variants one after
+  // another in the order given, each playing the scenarios in turn
+  // (S1+S3), all on this one runner; no warm-up, no shuffle.
+  const parts = scenario.split('+').map((s) => s.trim()).filter(Boolean);
+  for (const id of parts) {
+    const part = journey.scenarios[id];
+    if (!part) throw new Error(`no scenario ${id} in journey.json`);
+    if (part.platforms && !part.platforms.includes('ios')) throw new Error(`${id} is not run on iOS (${part.platforms})`);
+  }
+  const variants = list(args.variants || 'off,core,stream-img');
+  const repetitions = Number(args.repetitions || 1);
+  for (let block = 1; block <= repetitions; block++) {
+    let order = 0;
+    variants.forEach((variant) => parts.forEach((id) => add(id, variant, block, order++, false)));
+  }
 } else {
   const part = journey.scenarios[scenario];
   if (!part) throw new Error(`no scenario ${scenario} in journey.json`);
