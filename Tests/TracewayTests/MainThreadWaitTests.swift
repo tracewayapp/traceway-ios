@@ -182,5 +182,8 @@ final class MainThreadWaitTests: XCTestCase {
         client.shutdown()
         let waited = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
         XCTAssertLessThan(waited, TracewayClient.mainThreadFlushLimit + 1.5, "shutdown held the main thread")
+        // The SDK is off for the app, though the client still finishes.
+        XCTAssertNil(TracewayClient.shared)
+        client.killForTesting()
     }
 }

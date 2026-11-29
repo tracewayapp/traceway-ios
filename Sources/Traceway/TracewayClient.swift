@@ -67,8 +67,16 @@ public final class TracewayClient: @unchecked Sendable {
 
     private static var _everStarted = false
 
-    /// The running client, or nil before `Traceway.initialize`.
+    /// The running client: nil before `Traceway.initialize`, and from the
+    /// moment `shutdown` is called (it may still be sending what it
+    /// recorded; nothing more is recorded through it).
     public static var shared: TracewayClient? {
+        guard let client = installed, !client.isStopping else { return nil }
+        return client
+    }
+
+    /// The client last started, also while it shuts down.
+    private static var installed: TracewayClient? {
         sharedLock.lock(); defer { sharedLock.unlock() }
         return _shared
     }
@@ -506,7 +514,7 @@ public final class TracewayClient: @unchecked Sendable {
         let sdkStartMs = AppVitals.monotonicMs()
         startLock.lock()
         defer { startLock.unlock() }
-        if let existing = shared {
+        if let existing = installed {
             if !existing.isShutdown, !existing.isStopping {
                 if options.debug || Log.debugEnabled {
                     Log.warn("already running: the options of this initialize call are ignored; call shutdown() first")
@@ -1435,7 +1443,8 @@ public final class TracewayClient: @unchecked Sendable {
     /// system may end the app for), and the rest of the shutdown finishes
     /// in the background. A new `Traceway.initialize` starts it again, also
     /// while this one finishes. Calls while a shutdown is under way wait
-    /// for that one.
+    /// for that one. From the call on the SDK is off for the app:
+    /// `TracewayClient.shared` is nil and `Traceway`'s calls do nothing.
     public func shutdown() {
         shutdownLock.lock()
         let first = !stoppingState
@@ -2345,7 +2354,7 @@ public final class TracewayClient: @unchecked Sendable {
     }
 
     static func resetForTesting() {
-        let client = shared
+        let client = installed
         client?.shutdown()
         // A test leaves nothing of its client behind, wherever it runs.
         client?.awaitStopped(timeout: 10)
