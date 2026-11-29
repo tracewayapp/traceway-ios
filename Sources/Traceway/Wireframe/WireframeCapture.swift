@@ -909,13 +909,21 @@ final class WireframeCapture {
 
     // MARK: - Privacy
 
-    enum Privacy { case show, mask, hide }
+    /// From what shows all to what shows nothing: the stricter is greater.
+    enum Privacy: Int { case show, mask, hide }
 
     /// What may be recorded of text shown at `box`: a blank mask over it
     /// hides it, a blur mask or a masked subtree turns it into `*`.
     func privacy(_ box: WireframeRect, _ s: Scope) -> Privacy {
         if blankRects.contains(where: { $0.overlaps(box) }) { return .hide }
         if s.maskText || blurRects.contains(where: { $0.overlaps(box) }) { return .mask }
+        return .show
+    }
+
+    /// What this frame's mask markers say of `box`, whatever is above it.
+    func markerPrivacy(_ box: WireframeRect) -> Privacy {
+        if blankRects.contains(where: { $0.overlaps(box) }) { return .hide }
+        if blurRects.contains(where: { $0.overlaps(box) }) { return .mask }
         return .show
     }
 

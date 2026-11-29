@@ -97,6 +97,10 @@ this release.
   breadcrumbs the earlier run left on disk are still sent with them.
 - **Replay privacy**: a SwiftUI `.tracewayMask()` covers its content where an
   animation shows it (a push, a pop, a sheet), not only where it ends up;
+  masked SwiftUI text stays masked while it moves (its words are read once a
+  second with the frame they had then, the mask is where it is now: text
+  that scrolled, or whose screen was popped, was recorded unmasked for up to
+  a second while an assistive technology made it readable);
   touches on the system keyboard are recorded neither in the replay nor as
   taps; and when remote settings turn `replay.maskAllInputs` back on or make
   `replay.images` stricter, the frames recorded before and the clips made of

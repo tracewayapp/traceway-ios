@@ -16,20 +16,27 @@ extension WireframeCapture {
         let label: String
         let isStatic: Bool
         let isButton: Bool
+        /// What the mask markers said of it in the frame it was read for.
+        /// The reading is used for up to a second, with the frame the text
+        /// had then, while the masks are where their markers are now: text
+        /// that scrolls, or whose screen is popped, would leave its mask
+        /// behind. What was read under a mask stays under it.
+        let privacy: Privacy
         var used = false
 
-        init(rect: WireframeRect, label: String, isStatic: Bool, isButton: Bool) {
+        init(rect: WireframeRect, label: String, isStatic: Bool, isButton: Bool, privacy: Privacy) {
             self.rect = rect
             self.label = label
             self.isStatic = isStatic
             self.isButton = isButton
+            self.privacy = privacy
         }
     }
 
     struct CachedTexts {
         weak var host: UIView?
         var ms: Int64
-        var items: [(WireframeRect, String, Bool, Bool)]
+        var items: [(WireframeRect, String, Bool, Bool, Privacy)]
     }
 
     /// The text a hosting view shows, as its accessibility elements describe
@@ -38,10 +45,14 @@ extension WireframeCapture {
     func swiftUITexts(of host: UIView) -> [SwiftUIText] {
         guard let screen = screenWindow else { return [] }
         let key = ObjectIdentifier(host)
-        if let cached = textCache[key], cached.host === host, nowMs - cached.ms < 1000 {
-            return cached.items.map { SwiftUIText(rect: $0.0, label: $0.1, isStatic: $0.2, isButton: $0.3) }
+        // (`nowMs >= cached.ms`: not for as long as it takes a wall clock
+        // that was set back to catch up.)
+        if let cached = textCache[key], cached.host === host, nowMs >= cached.ms, nowMs - cached.ms < 1000 {
+            return cached.items.map {
+                SwiftUIText(rect: $0.0, label: $0.1, isStatic: $0.2, isButton: $0.3, privacy: $0.4)
+            }
         }
-        var items: [(WireframeRect, String, Bool, Bool)] = []
+        var items: [(WireframeRect, String, Bool, Bool, Privacy)] = []
         var visitedElements = 0
         let screenSpace = screen.screen.coordinateSpace
 
@@ -61,11 +72,9 @@ extension WireframeCapture {
                 guard !parts.isEmpty else { return }
                 let frame = screen.convert(object.accessibilityFrame, from: screenSpace)
                 guard frame.width > 0, frame.height > 0, frame.width.isFinite, frame.height.isFinite else { return }
-                items.append((
-                    WireframeRect(x: Double(frame.minX), y: Double(frame.minY),
-                                  width: Double(frame.width), height: Double(frame.height)),
-                    parts.joined(separator: " "), isStatic, isButton
-                ))
+                let rect = WireframeRect(x: Double(frame.minX), y: Double(frame.minY),
+                                         width: Double(frame.width), height: Double(frame.height))
+                items.append((rect, parts.joined(separator: " "), isStatic, isButton, markerPrivacy(rect)))
                 return
             }
             for child in WireframeCapture.accessibilityChildren(of: object) { walk(child, depth: depth + 1) }
@@ -73,7 +82,19 @@ extension WireframeCapture {
 
         for child in WireframeCapture.accessibilityChildren(of: host) { walk(child, depth: 0) }
         textCache[key] = CachedTexts(host: host, ms: nowMs, items: items)
-        return items.map { SwiftUIText(rect: $0.0, label: $0.1, isStatic: $0.2, isButton: $0.3) }
+        return items.map { SwiftUIText(rect: $0.0, label: $0.1, isStatic: $0.2, isButton: $0.3, privacy: $0.4) }
+    }
+
+    /// What may be recorded of `item`'s text at `box`: by the masks there
+    /// now, and by those that were over the text when it was read,
+    /// whichever is stricter.
+    func shown(_ item: SwiftUIText, _ box: WireframeRect, _ s: Scope) -> String? {
+        let now = privacy(box, s)
+        switch now.rawValue >= item.privacy.rawValue ? now : item.privacy {
+        case .show: return item.label
+        case .mask: return WireframeCSS.mask(item.label)
+        case .hide: return nil
+        }
     }
 
     private static func accessibilityChildren(of object: NSObject) -> [Any] {
@@ -117,7 +138,7 @@ extension WireframeCapture {
     /// where its lines are, as a masked text would be.
     func swiftUIText(_ model: CALayer, _ p: Placed, _ s: Scope, _ out: inout [VNode]) {
         let style = geometry(s, p)
-        if let item = takeText(at: p.box), let visible = shown(item.label, p.box, s) {
+        if let item = takeText(at: p.box), let visible = shown(item, p.box, s) {
             let color = screenWindow.map { textColor(for: item, $0) } ?? .black
             out.append(element(
                 id(model), style + swiftUITextCss(height: p.height, color: color),
@@ -150,7 +171,7 @@ extension WireframeCapture {
     /// accessibility names text at its place, that text is shown.
     func swiftUIDrawing(_ view: UIView, _ layer: CALayer, _ p: Placed, _ s: Scope, _ out: inout [VNode]) {
         let (style, paints) = boxCss(s, p, layer, view)
-        guard let item = takeText(at: p.box), let visible = shown(item.label, p.box, s) else {
+        guard let item = takeText(at: p.box), let visible = shown(item, p.box, s) else {
             if paints { out.append(element(id(view), style, [])) }
             return
         }
@@ -165,7 +186,7 @@ extension WireframeCapture {
     /// showed, placed where its frame is, above the hosting view's content.
     func remainingSwiftUITexts(_ texts: [SwiftUIText], _ host: UIView, _ s: Scope, _ out: inout [VNode]) {
         for (index, item) in texts.enumerated() where !item.used && (item.isStatic || item.isButton) {
-            guard item.rect.overlaps(s.clip), let visible = shown(item.label, item.rect, s) else { continue }
+            guard item.rect.overlaps(s.clip), let visible = shown(item, item.rect, s) else { continue }
             let t = WireframeAffine.translation(item.rect.x, item.rect.y)
             let style = wireframeGeometry(origin: s.origin, transform: t, width: item.rect.width, height: item.rect.height)
                 + swiftUITextCss(height: item.rect.height, color: textColor(for: item, host))
