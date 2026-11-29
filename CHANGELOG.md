@@ -105,7 +105,8 @@ this release.
   is recorded masked as a whole instead of unmasked where a marker was not
   reached;
   touches on the system keyboard are recorded neither in the replay nor as
-  taps; and when remote settings turn `replay.maskAllInputs` back on or make
+  taps, and touches in a window the replay does not show (the app's other
+  scene on an iPad) are no longer drawn over the one it shows; and when remote settings turn `replay.maskAllInputs` back on or make
   `replay.images` stricter, the frames recorded before and the clips made of
   them that have not been sent are dropped, and the screen is captured again
   at once.

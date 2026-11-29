@@ -95,6 +95,13 @@ final class WireframeRecorder: ReplaySource {
         weak var view: UIScrollView?
         init(_ view: UIScrollView) { self.view = view }
     }
+    /// Main thread: the windows the last read walked, which the frames show.
+    private var readWindows: [WeakWindow] = []
+
+    private final class WeakWindow {
+        weak var window: UIWindow?
+        init(_ window: UIWindow) { self.window = window }
+    }
     /// Tests: called on the capture queue for each frame kept from a
     /// paced capture, with whether that ran on the main thread.
     var onCaptureProcessed: ((Bool) -> Void)?
@@ -842,12 +849,9 @@ final class WireframeRecorder: ReplaySource {
         capture.imagePolicy = policy
         if capture.images.budget == nil { capture.images.budget = imageBudget }
         let started = CFAbsoluteTimeGetCurrent()
-        let frame: WireframeFrame?
-        if let windows = windows?() {
-            frame = capture.capture(windows: windows, timestampMs: now(), href: screenName?(), keyboardFrame: keyboardFrame)
-        } else {
-            frame = capture.captureScreen(timestampMs: now(), href: screenName?(), keyboardFrame: keyboardFrame)
-        }
+        let shown = windows?() ?? WireframeRoots.visibleWindows()
+        readWindows = shown.map { WeakWindow($0) }
+        let frame = capture.capture(windows: shown, timestampMs: now(), href: screenName?(), keyboardFrame: keyboardFrame)
         let seconds = CFAbsoluteTimeGetCurrent() - started
         sawMotion.value = capture.sawMotion
         if !capture.movingScrollViews.isEmpty {
@@ -876,9 +880,15 @@ final class WireframeRecorder: ReplaySource {
         guard event.type == .touches, let touches = event.allTouches, isRunning else { return }
         tw_mark_screen_changed()
         for touch in touches {
-            // The keyboard is a neutral box: where its keys are pressed is
-            // not recorded either.
-            if let window = touch.window, ClassInfo.of(window).isKeyboardWindow { continue }
+            if let window = touch.window {
+                // The keyboard is a neutral box: where its keys are pressed
+                // is not recorded either.
+                if ClassInfo.of(window).isKeyboardWindow { continue }
+                // Nor is a touch in a window the frames do not show (another
+                // scene's, beside this one on an iPad): it would be drawn
+                // over the recorded one, where nothing was touched.
+                if !shows(window) { continue }
+            }
             let point = position(of: touch)
             let x = Double(point.x), y = Double(point.y)
             let pointer = ObjectIdentifier(touch).hashValue
@@ -903,6 +913,15 @@ final class WireframeRecorder: ReplaySource {
                 break
             }
         }
+    }
+
+    /// Whether the frames show `window`: one of those the last read walked,
+    /// or one that is on screen since (an alert's). While no window is
+    /// recorded there is none to tell a touch from.
+    private func shows(_ window: UIWindow) -> Bool {
+        if readWindows.contains(where: { $0.window === window }) { return true }
+        let current = windows?() ?? WireframeRoots.visibleWindows()
+        return current.isEmpty || current.contains { $0 === window }
     }
 
     /// Where a touch is, in points of the screen the frames show.
