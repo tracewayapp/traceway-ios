@@ -130,6 +130,9 @@ enum MetricKitDiagnostics {
 
     /// Frames kept of one stack.
     static let maxFrames = 512
+    /// How deep a payload is read: `maxFrames` frames, each an object in
+    /// an array, below what holds the stack. Deeper frames are left out.
+    static let maxNesting = 2 * maxFrames + 16
 
     /// The crash diagnostics of a payload's JSON. `begin`/`end` are the
     /// payload's own dates when the caller has them; else they are read
@@ -137,7 +140,10 @@ enum MetricKitDiagnostics {
     /// unreadable is skipped, never thrown.
     static func parseCrashes(_ data: Data, begin: Date? = nil, end: Date? = nil,
                              timeZone: TimeZone = .current) -> [MetricKitCrash] {
-        guard let root = (try? JSON.parse(data))?.object else { return [] }
+        // Not `JSON.parse`: the payload nests two levels per stack frame,
+        // more than `JSONDecoder` reads for a deep stack (the whole payload
+        // was dropped then) and than recursion can on this queue's stack.
+        guard let root = (try? DeepJSON.parse(data, maxDepth: maxNesting))?.object else { return [] }
         let windowEnd = end ?? root["timeStampEnd"]?.string.flatMap { timestamp($0, timeZone: timeZone) }
         let windowBegin = begin ?? root["timeStampBegin"]?.string.flatMap { timestamp($0, timeZone: timeZone) }
         guard let first = windowBegin ?? windowEnd, let last = windowEnd ?? windowBegin else { return [] }
