@@ -31,6 +31,13 @@ let liveRetryDelaysMs: [Int] = [200, 1000]
 /// drain sends the batches that never failed first, oldest first, and a
 /// batch that failed only once its own backoff is over, so one batch the
 /// server cannot take does not hold the batches queued after it.
+///
+/// A server that refuses the token or the address (401, 403, 404) refuses
+/// every batch for that endpoint. The refused batch is deleted, like any
+/// batch the server rejects; the others for the endpoint stay on disk and
+/// are not sent while its `RefusalGate` is paused. The first drain after
+/// the pause sends one of them, which shows whether the server takes them
+/// again. The exporter that sends the same kind live asks the same gate.
 final class Outbox {
     static let maxBatches = 200
     static let maxAge: TimeInterval = 24 * 60 * 60
@@ -57,6 +64,8 @@ final class Outbox {
     private var failed: [String: (attempts: Int, notBeforeMs: Int64)] = [:]
     private var disposed = false
     private let now: () -> Int64
+    /// By kind: whether its endpoint refuses the token or the address.
+    private let gates: [String: RefusalGate]
 
     /// Identifies where this outbox sends, credentials included: batches
     /// queued for other destinations are dropped, never sent here.
@@ -69,6 +78,7 @@ final class Outbox {
         self.destinations = destinations
         self.transport = transport
         self.now = now
+        gates = destinations.mapValues { RefusalGate(endpoint: RefusalGate.name($0.url), now: now) }
         var parts: [String] = []
         for (kind, destination) in destinations.sorted(by: { $0.key < $1.key }) {
             parts.append(kind)
@@ -104,6 +114,10 @@ final class Outbox {
     static func monotonicMs() -> Int64 {
         Int64(clamping: DispatchTime.now().uptimeNanoseconds / 1_000_000)
     }
+
+    /// The gate of the endpoint that `kind` is sent to. The live export of
+    /// that kind shares it: a refusal of either pauses both.
+    func gate(_ kind: String) -> RefusalGate? { gates[kind] }
 
     /// Queues one request body; returns false when it could not be stored.
     /// `retryAfterMs`: how long the server asked to be left alone when it
@@ -307,6 +321,12 @@ final class Outbox {
             sendNext(remaining.dropFirst())
             return
         }
+        if gates[kind]?.paused == true {
+            // The endpoint refused the token or the address, and the pause
+            // after that is not over: the batch stays on disk, unsent.
+            sendNext(remaining.dropFirst())
+            return
+        }
         guard let body = try? Data(contentsOf: file) else {
             // It cannot be read now (the device is locked): it stays queued
             // for a drain that can read it, until `prune` finds it too old.
@@ -319,6 +339,7 @@ final class Outbox {
         transport.post(url: destination.url, headers: headers, body: body, timeout: 15) { [weak self] result in
             guard let self = self else { return }
             self.queue.async {
+                self.gates[kind]?.answered(result.statusCode)
                 if result.isTransientFailure {
                     // The server may be down, or it cannot take this batch:
                     // the drain stops and backs off either way, and the
@@ -334,7 +355,9 @@ final class Outbox {
                     return
                 }
                 // Delivered, or rejected for good: either way it is done,
-                // and the server answers.
+                // and the server answers. After a refusal (401, 403, 404)
+                // the gate keeps the rest for that endpoint on disk, and
+                // the drain goes on with the batches for the other.
                 self.attempts = 0
                 self.failed[name] = nil
                 try? FileManager.default.removeItem(at: file)
@@ -358,16 +381,25 @@ func excludeFromBackup(_ url: URL) {
 /// (not when the server throttles it) and then queued in the outbox, which counts as delivered for the
 /// exporter: the batch is durable and leaves later. A request the server
 /// rejects for good is reported as a failure and dropped.
+///
+/// After a 401, 403 or 404 (a wrong or revoked token, a wrong address) no
+/// request is made while the endpoint's `RefusalGate` is paused: a batch is
+/// reported as a failure at once and dropped, as the refused one was, and
+/// nothing is written to disk for it.
 final class OutboxHTTPClient: HTTPClient, @unchecked Sendable {
     let kind: String
     let outbox: Outbox?
     let transport: HTTPTransport
+    /// The outbox's gate for this kind, so the batches on disk and the live
+    /// ones pause together; one of its own without an outbox.
+    private let gate: RefusalGate
     private let retryQueue = DispatchQueue(label: "app.traceway.export-retry", qos: .utility)
 
     init(kind: String, outbox: Outbox?, transport: HTTPTransport) {
         self.kind = kind
         self.outbox = outbox
         self.transport = transport
+        gate = outbox?.gate(kind) ?? RefusalGate(endpoint: "the \(kind) endpoint", now: Outbox.monotonicMs)
     }
 
     func send(request: URLRequest, completion: @escaping (Result<HTTPURLResponse, Error>) -> Void) {
@@ -390,13 +422,19 @@ final class OutboxHTTPClient: HTTPClient, @unchecked Sendable {
         url: URL, headers: [String: String], body: Data, gzipped: Bool, retry: Int,
         completion: @escaping (Result<HTTPURLResponse, Error>) -> Void
     ) {
+        if gate.paused {
+            completion(.failure(ConfigurationError(description: "\(kind) export paused after a refusal")))
+            return
+        }
         transport.post(url: url, headers: headers, body: body, timeout: 15) { [self] result in
+            // A refusal is said once, by the gate.
+            let refused = gate.answered(result.statusCode)
             if result.isSuccess {
                 completion(Self.response(url, result.statusCode))
                 return
             }
             guard result.isTransientFailure else {
-                Log.debug("\(kind) export rejected (HTTP \(result.statusCode))")
+                if !refused { Log.debug("\(kind) export rejected (HTTP \(result.statusCode))") }
                 completion(.failure(ConfigurationError(description: "HTTP \(result.statusCode)")))
                 return
             }

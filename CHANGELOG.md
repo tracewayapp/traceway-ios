@@ -140,6 +140,21 @@ this release.
   too. The entry now matches that host, on any port, whatever the case of
   the scheme and the host; with a path (`https://api.example.com/v1`) it is
   still a prefix of the URLs on that host.
+- **A server that refuses the token or the address is not asked again with
+  every batch.** After a 401, 403 or 404 the SDK dropped that batch and
+  posted the next one, which was refused and dropped too, for as long as the
+  app ran. Such an answer now pauses the uploads to that endpoint: for 1
+  minute nothing is sent to it, and what would have been is dropped as the
+  refused batch was. The first upload after the pause shows whether the
+  server takes them again: each further refusal in a row doubles the pause,
+  up to 30 minutes, and a 2xx ends it. Logs, spans, metrics and replay
+  uploads (`TracewayReplay`'s too) each pause on their own. Batches queued
+  on disk wait there instead of being posted and deleted one after the
+  other, a crash is still written to disk for a later upload, and a metrics
+  payload that waits for its resend is no longer sent after a 404. A 400,
+  413 or 422 still drops that batch only; no answer, a 429 and a 5xx are
+  retried as before. With `debug` the console says it once per endpoint.
+  Remote config is unchanged: it stops for the run.
 
 - **Breaking**: requires a server with OTLP/OpAMP support for iOS projects; the
   0.1.x `/api/report` protocol is gone. Options `debounceMs`, `retryDelayMs`,

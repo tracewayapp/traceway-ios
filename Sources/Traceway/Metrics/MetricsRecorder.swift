@@ -74,6 +74,13 @@ private let reservedPrefixes = ["browser.", "app.", "traceway.", "custom."]
 /// the next upload that works or on the next start. The server drops a
 /// resend it already has by its batch id.
 ///
+/// After a 401, 403 or 404 (a wrong or revoked token, a wrong address) the
+/// recorder makes no request while its `RefusalGate` is paused: a minute at
+/// first, up to 30 while the server keeps refusing. A payload made
+/// meanwhile is dropped as the refused one was, without being stored; one
+/// made as the process may end is stored and not sent. What waits for its
+/// resend stays where it is until the server takes an upload again.
+///
 /// Thread-safe: every method may be called from any thread. The recorder's
 /// own lock is never held while it calls `sessionId`, `installationId`,
 /// `resource`, `store` or `send`; `send` runs on the scheduler's upload
@@ -97,6 +104,7 @@ final class MetricsRecorder {
     private let scopeName: String
     private let scopeVersion: String
     private let userKey: String
+    private let gate: RefusalGate
 
     /// Exposed for tests.
     let aggregator: MetricAggregator
@@ -139,7 +147,9 @@ final class MetricsRecorder {
         /// Where the state kept between runs belongs: payloads waiting for a
         /// resend and the users counted today are kept per destination, so a
         /// changed receiver is not sent another's numbers.
-        storageScope: String = ""
+        storageScope: String = "",
+        /// Where `send` posts to, as the log names it.
+        endpoint: String = "the metrics endpoint"
     ) {
         self.settings = settings
         flushSeconds = settings?.flushSeconds ?? defaultMetricsFlushSeconds
@@ -155,6 +165,7 @@ final class MetricsRecorder {
         ready = !deferUntilStart
         userKey = storageScope.isEmpty ? defaultUserKey : "\(defaultUserKey):\(storageScope)"
         let clock = scheduler
+        gate = RefusalGate(endpoint: endpoint, now: { clock.now() })
         aggregator = MetricAggregator(now: { clock.now() })
         pending = PendingMetrics(now: { clock.now() }, scope: storageScope)
         for (key, value) in (dimensions ?? [:]).sorted(by: { $0.key < $1.key }) { setDimension(key, value) }
@@ -490,6 +501,11 @@ final class MetricsRecorder {
             ), drained, all, final: final)
             return
         }
+        // The server refused the token or the address and the pause after
+        // that is not over: the payload is dropped as the refused one was,
+        // before it is stored. One made as the process may end is stored
+        // all the same, and not sent: it leaves with the resends.
+        if !final, gate.paused { return }
         // Stored before it is sent: the process may not live to see the answer.
         let storage = store()
         locked {
@@ -498,27 +514,45 @@ final class MetricsRecorder {
         }
         track { [self] in
             let status = attempt(body)
-            let failed = status == 0 || status == 429 || status >= 500
+            // Kept for the resend: one that got no answer, or that was not
+            // sent because the endpoint is paused and is stored as the
+            // process may end. One not sent otherwise (refused since it was
+            // queued here) is dropped with the refused one.
+            let kept = status.map { $0 == 0 || $0 == 429 || $0 >= 500 } ?? final
             locked {
                 inFlight.remove(id)
-                if !failed { pending.remove(storage, id: id) }
+                if !kept { pending.remove(storage, id: id) }
             }
-            if !final, !failed, !permanentStatuses.contains(status) { resend() }
+            if !final, !kept, let status = status, !permanentStatuses.contains(status) { resend() }
         }
     }
 
-    private func attempt(_ body: Data) -> Int { send(body) }
+    /// One upload: its HTTP status, 0 when no answer came. Nil, and no
+    /// request, while the endpoint is paused after a refusal.
+    private func attempt(_ body: Data) -> Int? {
+        if gate.paused { return nil }
+        let status = send(body)
+        gate.answered(status)
+        return status
+    }
 
     /// The one retry of each waiting payload. It is forgotten before it is
-    /// sent, whatever the answer will be.
+    /// sent, whatever the answer will be; one that is not sent after all is
+    /// put back.
     private func resend() {
-        guard locked({ settings }) != nil else { return }
+        // What waits stays on disk while the endpoint is paused after a
+        // refusal (a 404 gets here): the resend after the pause sends it.
+        guard locked({ settings }) != nil, !gate.paused else { return }
         let storage = store()
         let waiting = locked { pending.take(storage, skip: inFlight) }
         for entry in waiting {
             // A payload this run cannot read is dropped.
             guard let body = restampForRetry(entry.body, sentAtMs: now()) else { continue }
-            track { [self] in _ = attempt(body) }
+            track { [self] in
+                // Refused since it was taken: this one was not sent, and
+                // waits on disk again.
+                if attempt(body) == nil { locked { pending.restore(storage, entry) } }
+            }
         }
     }
 

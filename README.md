@@ -399,6 +399,16 @@ suppressed, replay segments failed to upload) it sends a
 first and backing off to once every five minutes; the session's first one
 also updates the session.
 
+A server that refuses the token or the address (HTTP 401, 403 or 404) is not
+asked again with every batch: the refused batch is dropped, and for 1 minute
+nothing is sent to that endpoint, and what would have been is dropped as the
+refused batch was. The first upload after the pause shows whether the server
+takes them again: each further refusal in a row doubles the pause, up to 30
+minutes, and the first upload the server takes ends it. Logs, spans, metrics
+and replay uploads each pause on their own. Batches already queued on disk
+wait there, and a crash is still written to disk for a later upload. With
+`debug` the console says it once per endpoint.
+
 ## Remote config
 
 The SDK polls the server over OpAMP (plain HTTP, protobuf): at start, at the
@@ -797,7 +807,9 @@ TracewayReplay.stop()
 - **In the background** a streaming session uploads what it has under a
   background task; `stop` uploads the last segment of a streaming session
   before it stops (one attempt). Uploads wait in memory only: a clip that
-  was not sent when the process ends is lost.
+  was not sent when the process ends is lost. A server that refuses the
+  token or the address (401, 403, 404) pauses them as it does in the SDK:
+  1 minute, doubling to 30 minutes, until the first upload it takes.
 - **Not together with `screenCapture`**: one recorder holds the screen per
   process, the one that started first. `start` returns false while a
   `Traceway.initialize` client with `screenCapture` runs, and such a client
@@ -884,7 +896,9 @@ A payload is kept on the device until the server answered it, and one that
 failed or was cut off by the app ending is sent once more (marked
 `traceway.retry`) after the next upload that works or at the next start;
 the server drops a copy it already has. Bodies stay under 60 KB (a larger
-payload is split); a 400, 401, 403, 413 or 422 is not retried.
+payload is split); a 400, 401, 403, 404, 413 or 422 is not retried, and
+after a 401, 403 or 404 the uploads pause (see
+[How collection works](#how-collection-works)).
 
 `captureMetrics: false` turns it all off. A rule's `metrics` section switches
 metrics off (`enabled`), samples sessions (`sampleRate`; counts are weighted
