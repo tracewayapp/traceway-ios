@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.0 — unreleased
+## 2.1.0 — 2026-11-30
 
 Rebuilt on the official OpenTelemetry Swift SDK, at parity with the browser,
 Flutter and Android SDKs 2.1: OTLP logs, spans and metrics, a ring buffer on
