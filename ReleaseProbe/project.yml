@@ -1,0 +1,39 @@
+name: ReleaseProbe
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  Traceway:
+    url: https://github.com/tracewayapp/traceway-ios.git
+    exactVersion: 2.1.0
+targets:
+  ReleaseProbe:
+    type: application
+    platform: iOS
+    sources: [App]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.tracewayapp.releaseprobe.ios
+    info:
+      path: Generated/App.plist
+      properties:
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    dependencies:
+      - package: Traceway
+  ProbeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.tracewayapp.releaseprobe.uitests
+      GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: ReleaseProbe
+schemes:
+  ReleaseProbe:
+    build:
+      targets:
+        ReleaseProbe: all
+    test:
+      targets: [ProbeUITests]

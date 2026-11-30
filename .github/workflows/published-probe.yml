@@ -1,0 +1,77 @@
+name: Published 2.1.0 iOS replay probe
+on:
+  push:
+    branches: [test/published-210-replay-20261130]
+permissions:
+  contents: read
+jobs:
+  embedded:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tracewayapp/traceway
+          ref: aafaf406d9216c5dea6eb693ce56da417313bcc1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/devtesting-embedded/go.mod
+          cache-dependency-path: examples/devtesting-embedded/go.sum
+      - name: Build dashboard and embedded server for the Mac
+        run: |
+          (cd frontend && npm ci --no-audit && CLOUD_MODE=false npm run build)
+          mkdir -p backend/static/dist
+          cp -R frontend/build/. backend/static/dist/
+          cd examples/devtesting-embedded
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags localdist -ldflags="-s -w" -o "$RUNNER_TEMP/devtesting-embedded" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-mac
+          path: ${{ runner.temp }}/devtesting-embedded
+          retention-days: 1
+  iphone:
+    needs: embedded
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-mac
+          path: ${{ runner.temp }}/probe-server
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Resolve published SDK and test both buttons
+        run: |
+          set -euo pipefail
+          export OUT="$GITHUB_WORKSPACE/probe-evidence"
+          mkdir -p "$OUT"
+          cd "$RUNNER_TEMP/probe-server"
+          chmod +x devtesting-embedded
+          ./devtesting-embedded > "$OUT/server.log" 2>&1 &
+          backend=$!
+          trap 'kill "$backend" 2>/dev/null || true' EXIT
+          for i in {1..90}; do curl -fsS http://localhost:8082/ >/dev/null && break; sleep 1; done
+          cp -R "$GITHUB_WORKSPACE/ReleaseProbe" "$RUNNER_TEMP/probe-client"
+          cd "$RUNNER_TEMP/probe-client"
+          brew list xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+          device=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; print(next(d["udid"] for r,ds in reversed(list(json.load(sys.stdin)["devices"].items())) for d in ds if "iOS" in r and d["name"].startswith("iPhone") and d["isAvailable"]))')
+          echo "$device" > "$OUT/device.txt"
+          xcrun simctl boot "$device"
+          xcodebuild test -project ReleaseProbe.xcodeproj -scheme ReleaseProbe -destination "id=$device" -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" -resultBundlePath "$RUNNER_TEMP/tests.xcresult" > "$OUT/xcode.log" 2>&1 || { tail -100 "$OUT/xcode.log"; exit 1; }
+          cp ReleaseProbe.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved "$OUT/Package.resolved"
+          npm install --no-save playwright-core
+          node verify.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-evidence
+          path: probe-evidence
+          retention-days: 7
