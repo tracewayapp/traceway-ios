@@ -820,11 +820,15 @@ recorded.
 the app's trace in Traceway or any OpenTelemetry backend:
 
 ```swift
-TracewayOptions(propagateTraceHeaderUrls: ["https://api.example.com/"])
+TracewayOptions(propagateTraceHeaderUrls: ["https://api.example.com"])
 ```
 
-It is empty by default, because a header a server does not expect can break a
-strict CORS or request-signature check.
+An entry that names a host matches that host only, on any port and whatever
+the case of the host: `https://api.example.com` is not a prefix of
+`https://api.example.com.other.net/`. With a path (`https://api.example.com/v1`)
+it is a prefix of the URLs on that host. It is empty by default, because a
+header a server does not expect can break a strict CORS or request-signature
+check.
 
 ## App performance metrics
 
@@ -982,7 +986,7 @@ Swift 6); `collection` must hold JSON values only.
 | `remoteConfig` | `true` | Poll for collection settings over OpAMP |
 | `exportDelayMs` | `1000` | How long finished records wait to be sent as one batch |
 | `telemetry` | — | Another OTLP/HTTP receiver (see [Send telemetry to another OpenTelemetry provider](#send-telemetry-to-another-opentelemetry-provider)) |
-| `propagateTraceHeaderUrls` | `[]` | URL prefixes whose requests carry `traceparent` |
+| `propagateTraceHeaderUrls` | `[]` | URL prefixes whose requests carry `traceparent`; an entry that names a host matches that host only |
 | `ignoreErrors` | `nil` (`defaultIgnoreErrors`) | Issues not reported, matched against `Type: message` (see [Errors and messages](#errors-and-messages)) |
 | `beforeCapture` | `nil` | Sees every exception and message; returning false drops it. A `@Sendable` closure, called on the thread that captured the issue (often not the main thread) |
 | `captureExitReasons` | `true` | Report crashes and watchdog terminations only MetricKit saw, and count likely out-of-memory exits (see [Exit reasons](#exit-reasons)) |

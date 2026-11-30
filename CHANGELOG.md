@@ -121,6 +121,13 @@ this release.
   unified log when the signal comes back on.
 - Stopping the `captureStdout` tee leaves a descriptor the app has redirected
   itself since as the app set it.
+- **`propagateTraceHeaderUrls`: an entry that names a host matches that host
+  only.** `https://api.example.com` was a plain prefix, so requests to
+  `https://api.example.com.other.net/` and
+  `https://api.example.com@other.host/` carried the `traceparent` header
+  too. The entry now matches that host, on any port, whatever the case of
+  the scheme and the host; with a path (`https://api.example.com/v1`) it is
+  still a prefix of the URLs on that host.
 
 - **Breaking**: requires a server with OTLP/OpAMP support for iOS projects; the
   0.1.x `/api/report` protocol is gone. Options `debounceMs`, `retryDelayMs`,

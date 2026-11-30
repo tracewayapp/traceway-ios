@@ -1904,7 +1904,7 @@ public final class TracewayClient: @unchecked Sendable {
 
     /// Whether a request to `url` carries a `traceparent` header.
     func propagatesTrace(to url: String) -> Bool {
-        !isOwnRequest(url) && options.propagateTraceHeaderUrls.contains { url.hasPrefix($0) }
+        !isOwnRequest(url) && options.propagateTraceHeaderUrls.contains { TraceHeaderUrls.matches($0, url) }
     }
 
     // MARK: - Triggers
