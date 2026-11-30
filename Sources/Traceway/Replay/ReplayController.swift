@@ -250,11 +250,17 @@ final class ReplayController {
         let discards = self.discards
         encodings += 1
         encoder.async { [weak self] in
-            let clip = source.captureRecording(clipId: clipId, sinceMs: sinceMs, untilMs: untilMs)
+            let clip = source.captureRecording(clipId: clipId, sinceMs: sinceMs, untilMs: untilMs,
+                                               countedFor: budgetSession)
             guard let self = self else { return }
             self.queue.async {
                 self.encodings -= 1
-                guard let clip = clip, !clip.events.isEmpty, self.mode != .off, discards == self.discards else { return }
+                guard let clip = clip else { return }
+                guard !clip.events.isEmpty, self.mode != .off, discards == self.discards else {
+                    // Not uploaded: the pictures held for it are not counted.
+                    self.budget.release(clip.pictures)
+                    return
+                }
                 let segment = RecordingSegment(
                     exceptionId: exceptionId,
                     sessionId: session,
@@ -264,7 +270,10 @@ final class ReplayController {
                     endedAtMs: clip.endedAtMs,
                     approxBytes: clip.approxBytes
                 )
-                guard self.budget.admit(budgetSession, bytes: 256 + segment.bytes, events: clip.events.count) else {
+                // Taken for upload: its bytes and events count against the
+                // session's budget, its pictures against the image allowance.
+                guard self.budget.admit(budgetSession, bytes: 256 + segment.bytes, events: clip.events.count,
+                                        pictures: clip.pictures) else {
                     self.onBudgetDrop?()
                     return
                 }

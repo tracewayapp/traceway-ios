@@ -399,6 +399,16 @@ suppressed, replay segments failed to upload) it sends a
 first and backing off to once every five minutes; the session's first one
 also updates the session.
 
+A server that refuses the token or the address (HTTP 401, 403 or 404) is not
+asked again with every batch: the refused batch is dropped, and for 1 minute
+nothing is sent to that endpoint, and what would have been is dropped as the
+refused batch was. The first upload after the pause shows whether the server
+takes them again: each further refusal in a row doubles the pause, up to 30
+minutes, and the first upload the server takes ends it. Logs, spans, metrics
+and replay uploads each pause on their own. Batches already queued on disk
+wait there, and a crash is still written to disk for a later upload. With
+`debug` the console says it once per endpoint.
+
 ## Remote config
 
 The SDK polls the server over OpAMP (plain HTTP, protobuf): at start, at the
@@ -685,11 +695,15 @@ bitmap the view shows, downscaled to its displayed size (one pixel per
 point): an opaque picture as JPEG at quality 0.45, at most 384 pixels a
 side; one with see-through pixels always as PNG (a JPEG would replay it as a
 black or white box), at most 192 pixels a side; at most 48 KiB each (else
-tried once at half size, then dropped). A session encodes at most 4 MiB of
-pictures; past that, new ones stay placeholders. That is not a cap on what
-is uploaded: a picture is counted once, when it is encoded, and is sent
-again in every clip and segment that shows it, within the 128 KiB a clip
-allows and the 50 MiB a session uploads. A capture holds up
+tried once at half size, then dropped). A session sends at most 4 MiB of
+pictures; past that, new ones stay placeholders. What counts are the
+pictures that leave the device: a picture is counted once per session, the
+first time a clip or segment that carries it is taken for upload, and not
+when it is encoded, so a session that only buffers still has its whole
+allowance when an error uploads a clip. It is not a cap on the bytes
+uploaded: a counted picture is sent again in every clip and segment that
+shows it, within the 128 KiB a clip allows and the 50 MiB a session
+uploads. A capture holds up
 to 128 pictures; a new one past that replaces the one shown longest ago. A picture
 seen for the first time is encoded off the main thread: the frame that first
 shows it has the placeholder, a later one the picture. Cells showing the same
@@ -793,7 +807,9 @@ TracewayReplay.stop()
 - **In the background** a streaming session uploads what it has under a
   background task; `stop` uploads the last segment of a streaming session
   before it stops (one attempt). Uploads wait in memory only: a clip that
-  was not sent when the process ends is lost.
+  was not sent when the process ends is lost. A server that refuses the
+  token or the address (401, 403, 404) pauses them as it does in the SDK:
+  1 minute, doubling to 30 minutes, until the first upload it takes.
 - **Not together with `screenCapture`**: one recorder holds the screen per
   process, the one that started first. `start` returns false while a
   `Traceway.initialize` client with `screenCapture` runs, and such a client
@@ -820,11 +836,15 @@ recorded.
 the app's trace in Traceway or any OpenTelemetry backend:
 
 ```swift
-TracewayOptions(propagateTraceHeaderUrls: ["https://api.example.com/"])
+TracewayOptions(propagateTraceHeaderUrls: ["https://api.example.com"])
 ```
 
-It is empty by default, because a header a server does not expect can break a
-strict CORS or request-signature check.
+An entry that names a host matches that host only, on any port and whatever
+the case of the host: `https://api.example.com` is not a prefix of
+`https://api.example.com.other.net/`. With a path (`https://api.example.com/v1`)
+it is a prefix of the URLs on that host. It is empty by default, because a
+header a server does not expect can break a strict CORS or request-signature
+check.
 
 ## App performance metrics
 
@@ -876,7 +896,9 @@ A payload is kept on the device until the server answered it, and one that
 failed or was cut off by the app ending is sent once more (marked
 `traceway.retry`) after the next upload that works or at the next start;
 the server drops a copy it already has. Bodies stay under 60 KB (a larger
-payload is split); a 400, 401, 403, 413 or 422 is not retried.
+payload is split); a 400, 401, 403, 404, 413 or 422 is not retried, and
+after a 401, 403 or 404 the uploads pause (see
+[How collection works](#how-collection-works)).
 
 `captureMetrics: false` turns it all off. A rule's `metrics` section switches
 metrics off (`enabled`), samples sessions (`sampleRate`; counts are weighted
@@ -982,7 +1004,7 @@ Swift 6); `collection` must hold JSON values only.
 | `remoteConfig` | `true` | Poll for collection settings over OpAMP |
 | `exportDelayMs` | `1000` | How long finished records wait to be sent as one batch |
 | `telemetry` | — | Another OTLP/HTTP receiver (see [Send telemetry to another OpenTelemetry provider](#send-telemetry-to-another-opentelemetry-provider)) |
-| `propagateTraceHeaderUrls` | `[]` | URL prefixes whose requests carry `traceparent` |
+| `propagateTraceHeaderUrls` | `[]` | URL prefixes whose requests carry `traceparent`; an entry that names a host matches that host only |
 | `ignoreErrors` | `nil` (`defaultIgnoreErrors`) | Issues not reported, matched against `Type: message` (see [Errors and messages](#errors-and-messages)) |
 | `beforeCapture` | `nil` | Sees every exception and message; returning false drops it. A `@Sendable` closure, called on the thread that captured the issue (often not the main thread) |
 | `captureExitReasons` | `true` | Report crashes and watchdog terminations only MetricKit saw, and count likely out-of-memory exits (see [Exit reasons](#exit-reasons)) |

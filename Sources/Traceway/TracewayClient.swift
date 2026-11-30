@@ -34,6 +34,8 @@ struct TracewayTestOverrides {
     /// test can read its state at once. False: it returns as an app's
     /// `initialize` does, while the client still starts.
     var waitsForStart = true
+    /// The monotonic clock (milliseconds) of the uploads' backoffs.
+    var uptimeMs: (() -> Int64)?
 }
 
 private let maxErrorsPerMinute = 60
@@ -359,7 +361,8 @@ public final class TracewayClient: @unchecked Sendable {
         triggers.setTriggers(settings.triggers)
         let network = overrides?.transport ?? URLSessionTransport.shared
         transport = endpoints.map { ServerAnswerWatch(inner: network, base: $0.base) } ?? network
-        recordings = RecordingsTransport(url: endpoints?.recordings, token: token ?? "", transport: transport)
+        recordings = RecordingsTransport(url: endpoints?.recordings, token: token ?? "", transport: transport,
+                                         now: overrides?.uptimeMs ?? Outbox.monotonicMs)
         // A streamed segment should leave before the frame ring wraps, but
         // a small ring (`maxBufferFrames` is the error clip's buffer) must
         // not make a streamed session an upload every fraction of a second,
@@ -398,7 +401,8 @@ public final class TracewayClient: @unchecked Sendable {
             scheduler: scheduler,
             dimensions: options.metricDimensions,
             deferUntilStart: true,
-            storageScope: routes.metrics.key
+            storageScope: routes.metrics.key,
+            endpoint: RefusalGate.name(routes.metrics.url)
         )
         memoryPeaks = MemoryPeaks(recorder: metrics, store: { store.value }, storageScope: routes.metrics.key)
         let screen = self.screen
@@ -780,6 +784,7 @@ public final class TracewayClient: @unchecked Sendable {
 
     private func setUpOTel(_ stateDir: URL?) {
         func dir(_ name: String) -> URL? { stateDir?.appendingPathComponent(name) }
+        let uptimeMs = overrides?.uptimeMs ?? Outbox.monotonicMs
         var auth: [String: String] = [:]
         if let token = token { auth["Authorization"] = "Bearer \(token)" }
         // Batches queued for Traceway wait in `outbox`; batches for another
@@ -791,7 +796,8 @@ public final class TracewayClient: @unchecked Sendable {
                     "logs": OtlpDestination(url: $0.logs, headers: auth),
                     "traces": OtlpDestination(url: $0.traces, headers: auth),
                 ],
-                transport: transport
+                transport: transport,
+                now: uptimeMs
             )
         }
         let external = routes.logs.external || routes.traces.external
@@ -805,7 +811,8 @@ public final class TracewayClient: @unchecked Sendable {
             live = Outbox(
                 directory: dir(externalName ?? "outbox"),
                 destinations: ["logs": routes.logs, "traces": routes.traces],
-                transport: transport
+                transport: transport,
+                now: uptimeMs
             )
         }
         outbox = live
@@ -842,7 +849,17 @@ public final class TracewayClient: @unchecked Sendable {
         )
         if stateDir != nil, overrides?.logExporter == nil {
             let issues = self.tracewayOutbox ?? live
-            router.persistIssue = { record in issues.persist(logs: [record]) }
+            let refused = issues.gate("logs")
+            router.persistIssue = { record in
+                // The server refused the token or the address and the pause
+                // after that is not over: an issue is not written to disk
+                // to wait there. It goes with the other records, which are
+                // dropped. A crash, and an issue an earlier run left, is
+                // written whatever the server said: the next start sends it.
+                if refused?.paused == true, record.attributes["traceway.crash"] != .bool(true),
+                   record.attributes[Attr.previousRun] != .bool(true) { return false }
+                return issues.persist(logs: [record])
+            }
             router.sendPersistedIssues = { issues.drainNow() }
         }
         self.router = router
@@ -1904,7 +1921,7 @@ public final class TracewayClient: @unchecked Sendable {
 
     /// Whether a request to `url` carries a `traceparent` header.
     func propagatesTrace(to url: String) -> Bool {
-        !isOwnRequest(url) && options.propagateTraceHeaderUrls.contains { url.hasPrefix($0) }
+        !isOwnRequest(url) && options.propagateTraceHeaderUrls.contains { TraceHeaderUrls.matches($0, url) }
     }
 
     // MARK: - Triggers

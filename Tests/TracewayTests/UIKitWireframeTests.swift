@@ -592,9 +592,10 @@ final class UIKitWireframeTests: WireframeViewTestCase {
         XCTAssertEqual(rules.count, 2)
         XCTAssertEqual(rules.filter { $0.contains("data:image/png;base64,") }.count, 1)
         XCTAssertEqual(styleMap(pictured[2])["background-size"], "24px 24px")
-        XCTAssertGreaterThan(budget.snapshot("session-1")["traceway.replay.image_bytes"] ?? 0, 0, "the bytes count for the session")
+        XCTAssertEqual(budget.snapshot("session-1")["traceway.replay.image_bytes"], 0,
+                       "encoding counts nothing: a picture counts when a segment that carries it is uploaded")
 
-        // A session whose allowance is used up gets placeholders.
+        // A picture that does not fit the session's allowance is a placeholder.
         capture = WireframeCapture()
         let spent = CollectionBudget(maxImageBytes: 10)
         spent.use("session-2")
@@ -606,6 +607,21 @@ final class UIKitWireframeTests: WireframeViewTestCase {
         XCTAssertTrue(pictureRules(over).isEmpty, "past the allowance pictures stay placeholders")
         XCTAssertTrue(allNodes(over).filter { classes($0).contains("im") }.allSatisfy { classes($0) == ["im"] })
         XCTAssertEqual(spent.snapshot("session-2")["traceway.replay.image_bytes"], 0)
+
+        // Once uploads have used the allowance up, a new picture is not
+        // encoded at all.
+        capture = WireframeCapture()
+        let used = CollectionBudget(maxImageBytes: 10)
+        let uploaded = ClipPicture(key: "uploaded", bytes: 10)
+        XCTAssertTrue(used.holdImage("session-3", uploaded))
+        XCTAssertTrue(used.admit("session-3", bytes: 1, pictures: [uploaded]))
+        capture.images.budget = used
+        capture.imagePolicy = .always
+        let none = try screen()
+        XCTAssertTrue(capture.images.all.isEmpty, "nothing is encoded")
+        XCTAssertEqual(capture.images.pendingEncodes, 0)
+        XCTAssertTrue(allNodes(none).filter { classes($0).contains("im") }.allSatisfy { classes($0) == ["im"] })
+        XCTAssertEqual(used.snapshot("session-3")["traceway.replay.image_bytes"], 10)
     }
 
     // MARK: - 19-24 Controls

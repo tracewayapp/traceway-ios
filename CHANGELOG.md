@@ -121,6 +121,40 @@ this release.
   unified log when the signal comes back on.
 - Stopping the `captureStdout` tee leaves a descriptor the app has redirected
   itself since as the app set it.
+- **The 4 MiB of replay pictures a session has count the pictures that leave
+  the device.** A picture was counted when it was encoded: a session that
+  buffers (nothing uploaded until an error) spent its allowance on pictures
+  that were never sent, the clip of a later error then had placeholders
+  only, and `traceway.replay.image_bytes` reported bytes that were not
+  uploaded. A picture is now counted once per session, the first time a
+  clip or segment that carries it is taken for upload; a clip that is
+  dropped or that the session's budget turns away counts none. A clip
+  carries a picture that is not counted yet only while it fits what is
+  left, new pictures are encoded only while something is left, and
+  `traceway.replay.image_bytes` is the bytes counted. A streaming session
+  sends the same pictures and reports the same bytes as before.
+- **`propagateTraceHeaderUrls`: an entry that names a host matches that host
+  only.** `https://api.example.com` was a plain prefix, so requests to
+  `https://api.example.com.other.net/` and
+  `https://api.example.com@other.host/` carried the `traceparent` header
+  too. The entry now matches that host, on any port, whatever the case of
+  the scheme and the host; with a path (`https://api.example.com/v1`) it is
+  still a prefix of the URLs on that host.
+- **A server that refuses the token or the address is not asked again with
+  every batch.** After a 401, 403 or 404 the SDK dropped that batch and
+  posted the next one, which was refused and dropped too, for as long as the
+  app ran. Such an answer now pauses the uploads to that endpoint: for 1
+  minute nothing is sent to it, and what would have been is dropped as the
+  refused batch was. The first upload after the pause shows whether the
+  server takes them again: each further refusal in a row doubles the pause,
+  up to 30 minutes, and a 2xx ends it. Logs, spans, metrics and replay
+  uploads (`TracewayReplay`'s too) each pause on their own. Batches queued
+  on disk wait there instead of being posted and deleted one after the
+  other, a crash is still written to disk for a later upload, and a metrics
+  payload that waits for its resend is no longer sent after a 404. A 400,
+  413 or 422 still drops that batch only; no answer, a 429 and a 5xx are
+  retried as before. With `debug` the console says it once per endpoint.
+  Remote config is unchanged: it stops for the run.
 
 - **Breaking**: requires a server with OTLP/OpAMP support for iOS projects; the
   0.1.x `/api/report` protocol is gone. Options `debounceMs`, `retryDelayMs`,

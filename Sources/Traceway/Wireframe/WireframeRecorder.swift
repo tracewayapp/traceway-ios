@@ -397,6 +397,12 @@ final class WireframeRecorder: ReplaySource {
     }
 
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload? {
+        captureRecording(clipId: clipId, sinceMs: sinceMs, untilMs: untilMs, countedFor: nil)
+    }
+
+    func captureRecording(
+        clipId: String, sinceMs: Int64?, untilMs: Int64?, countedFor session: String?
+    ) -> SessionRecordingPayload? {
         lock.lock()
         let frames = self.frames
         let pointers = self.pointers
@@ -426,12 +432,18 @@ final class WireframeRecorder: ReplaySource {
         // Each frame as the clip shows it: with the rules of the pictures
         // the clip shows, not of every one the frame still holds.
         var rasters = ClipRasters()
+        // The pictures it carries are counted for `session` when the clip
+        // is taken for upload; one that no longer fits the session's image
+        // allowance is left out.
+        var pictures = ClipPictures(budget: imageBudget, session: session)
         func view(_ frame: WireframeFrame, fresh: Bool) -> VNode? {
             guard let screen = frame.screen else {
                 rasters.clearScreen()
                 return nil
             }
-            let step = rasters.step(screen, FrameRasters(screen), fresh: fresh)
+            let frameRasters = FrameRasters(screen)
+            pictures.meet(frameRasters)
+            let step = rasters.step(screen, frameRasters, fresh: fresh, without: pictures.refused)
             rasters.take(step)
             return step.view
         }
@@ -491,7 +503,10 @@ final class WireframeRecorder: ReplaySource {
                 "timestamp": JSON(end),
             ])
         }
-        let clip = SessionRecordingPayload(clipId: clipId, events: events, startedAtMs: start, endedAtMs: end)
+        let clip = SessionRecordingPayload(clipId: clipId, events: events, startedAtMs: start, endedAtMs: end,
+                                           pictures: pictures.carried)
+        // Reduced to its layout: the pictures held for it do not leave.
+        if clip.pictures.isEmpty { imageBudget?.release(pictures.carried) }
         if debug {
             NSLog("[Traceway] wireframe clip of %ld events, %ldKB, %.1fs", events.count, clip.approxBytes / 1024,
                   Double(end - start) / 1000)

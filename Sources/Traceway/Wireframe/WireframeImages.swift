@@ -116,14 +116,17 @@ enum WireframeImageEncoding {
 /// first shows a picture draws the placeholder, a later one the picture.
 /// At most `maxPictures` are held; a new one past that evicts the one shown
 /// longest ago (its style leaves the page; it is encoded again if it comes
-/// back), never one the current frame shows. Every encoded byte counts against the session's image
-/// allowance in `budget`; past it, and when a new session starts, pictures
-/// are encoded (and counted) again or stay placeholders. Main thread only.
+/// back), never one the current frame shows. Encoding counts nothing: a
+/// picture counts against the session's image allowance in `budget` when a
+/// segment that carries it is taken for upload. Once the allowance is used
+/// up, new pictures are not encoded and stay placeholders; when a new
+/// session starts, pictures are encoded again. Main thread only.
 final class WireframeImages {
     final class Picture {
         let cls: String
         /// The rule that draws it once encoded; nil while it is encoded,
-        /// or for good when it was too large or over the allowance.
+        /// or for good when it was too large or no longer fits the
+        /// session's allowance.
         var css: String?
         /// The style node holding `css` in the replay.
         var styleId: Int?
@@ -143,7 +146,7 @@ final class WireframeImages {
     /// screen, so a picture that comes back does not send it again.
     static let lingerMs: Int64 = 30_000
 
-    /// Counts the encoded bytes per session; nil counts nothing.
+    /// The session's image allowance; nil encodes every picture.
     var budget: CollectionBudget?
     private(set) var all: [Picture] = []
     private var next = 0
@@ -186,7 +189,9 @@ final class WireframeImages {
             known.lastShownMs = nowMs
             return known
         }
-        guard pendingEncodes < WireframeImages.maxPendingEncodes, let picture = add(nowMs) else { return nil }
+        guard pendingEncodes < WireframeImages.maxPendingEncodes, budget?.hasImageAllowance != false,
+              let picture = add(nowMs)
+        else { return nil }
         sizes.bySize[key] = picture
         encode(image, hasAlpha: image.cgImage.map(WireframeImages.hasAlpha) ?? false,
                source: (Double(image.size.width * image.scale), Double(image.size.height * image.scale)),
@@ -203,7 +208,9 @@ final class WireframeImages {
             known.picture.lastShownMs = nowMs
             return known.picture
         }
-        guard pendingEncodes < WireframeImages.maxPendingEncodes, let picture = add(nowMs) else { return nil }
+        guard pendingEncodes < WireframeImages.maxPendingEncodes, budget?.hasImageAllowance != false,
+              let picture = add(nowMs)
+        else { return nil }
         // The layer holds its contents, so their identifier is not reused
         // while the entry stands for them.
         byLayer.setObject(LayerPicture(contents: ObjectIdentifier(contents), size: key, picture: picture), forKey: layer)
@@ -223,7 +230,7 @@ final class WireframeImages {
         }
     }
 
-    /// A new session counts its own image bytes: pictures encoded for the
+    /// A new session has its own image allowance: pictures encoded for the
     /// last one are encoded again when shown.
     private func followSession() {
         guard let budget = budget else { return }

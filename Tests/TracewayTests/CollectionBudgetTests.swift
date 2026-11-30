@@ -55,26 +55,112 @@ final class CollectionBudgetTests: XCTestCase {
         XCTAssertEqual(b.snapshot("s1")["traceway.collection.dropped"], 1)
     }
 
+    private func picture(_ key: String, _ bytes: Int) -> ClipPicture { ClipPicture(key: key, bytes: bytes) }
+
+    private func imageBytes(_ budget: CollectionBudget, _ session: String) -> Int? {
+        budget.snapshot(session)["traceway.replay.image_bytes"]
+    }
+
+    /// Pictures are counted when a segment that carries them is admitted,
+    /// not when they are encoded, and the count outlives a restart.
     func testPicturesHaveABudgetOfTheirOwnThatOutlivesARestart() {
         let store = StateStore(directory: nil)
         let a = CollectionBudget(maxBytes: 1000, maxImageBytes: 100, store: store)
         a.use("s1")
         XCTAssertEqual(a.currentSession, "s1")
-        XCTAssertTrue(a.admitImage(bytes: 60))
-        XCTAssertFalse(a.admitImage(bytes: 60), "past the image budget")
-        XCTAssertTrue(a.admitImage(bytes: 40))
-        XCTAssertFalse(a.admitImage(bytes: 1))
-        XCTAssertEqual(a.snapshot("s1")["traceway.replay.image_bytes"], 100)
+        // Encoded, and sent nowhere: nothing is counted, however many.
+        for _ in 0..<5 { XCTAssertTrue(a.admitImage(bytes: 60)) }
+        XCTAssertFalse(a.admitImage(bytes: 101), "more than the whole allowance")
+        XCTAssertEqual(imageBytes(a, "s1"), 0)
+        XCTAssertTrue(a.hasImageAllowance)
+
+        XCTAssertTrue(a.holdImage("s1", picture("a", 60)))
+        XCTAssertFalse(a.holdImage("s1", picture("b", 60)), "does not fit beside the one held")
+        XCTAssertTrue(a.holdImage("s1", picture("c", 40)))
+        XCTAssertEqual(imageBytes(a, "s1"), 0, "held, not counted")
+        XCTAssertTrue(a.admit("s1", bytes: 100, pictures: [picture("a", 60), picture("c", 40)]))
+        XCTAssertEqual(imageBytes(a, "s1"), 100)
+        XCTAssertFalse(a.admitImage(bytes: 1), "past the image budget")
+        XCTAssertFalse(a.hasImageAllowance)
+        XCTAssertFalse(a.holdImage("s1", picture("d", 1)))
+        XCTAssertTrue(a.holdImage("s1", picture("a", 60)), "counted already: another clip carries it for nothing")
         // Segment bytes are counted apart.
-        XCTAssertTrue(a.admit("s1", bytes: 900))
+        XCTAssertTrue(a.admit("s1", bytes: 800))
         XCTAssertFalse(a.admit("s1", bytes: 200))
 
         let b = CollectionBudget(maxBytes: 1000, maxImageBytes: 100, store: store)
         b.use("s1")
         XCTAssertFalse(b.admitImage(bytes: 1), "a restart inside the session goes on counting")
+        XCTAssertFalse(b.hasImageAllowance)
+        XCTAssertEqual(imageBytes(b, "s1"), 100)
         b.use("s2")
         XCTAssertTrue(b.admitImage(bytes: 1))
-        XCTAssertEqual(b.snapshot("s2")["traceway.replay.image_bytes"], 1)
+        XCTAssertTrue(b.holdImage("s2", picture("e", 1)))
+        XCTAssertTrue(b.admit("s2", bytes: 1, pictures: [picture("e", 1)]))
+        XCTAssertEqual(imageBytes(b, "s2"), 1)
+    }
+
+    func testAPictureIsCountedOncePerSession() {
+        let budget = CollectionBudget(maxImageBytes: 100)
+        budget.use("s1")
+        for _ in 0..<3 {
+            XCTAssertTrue(budget.holdImage("s1", picture("a", 60)))
+            XCTAssertTrue(budget.admit("s1", bytes: 1, pictures: [picture("a", 60)]))
+        }
+        XCTAssertEqual(imageBytes(budget, "s1"), 60)
+        // The next session counts it for itself.
+        budget.use("s2")
+        XCTAssertTrue(budget.holdImage("s2", picture("a", 60)))
+        XCTAssertTrue(budget.admit("s2", bytes: 1, pictures: [picture("a", 60)]))
+        XCTAssertEqual(imageBytes(budget, "s2"), 60)
+    }
+
+    /// A clip that is dropped, or that the session's budget turns away,
+    /// gives back the room its pictures held and counts none of them.
+    func testAClipThatIsNotUploadedCountsNoPictures() {
+        let budget = CollectionBudget(maxBytes: 10, maxImageBytes: 100)
+        budget.use("s1")
+        XCTAssertTrue(budget.holdImage("s1", picture("a", 100)))
+        XCTAssertFalse(budget.holdImage("s1", picture("b", 1)), "the room is held")
+        budget.release([picture("a", 100)])
+        XCTAssertTrue(budget.holdImage("s1", picture("b", 100)), "the room is free again")
+        XCTAssertFalse(budget.admit("s1", bytes: 11, pictures: [picture("b", 100)]), "past the session's bytes")
+        XCTAssertEqual(imageBytes(budget, "s1"), 0)
+        XCTAssertTrue(budget.holdImage("s1", picture("c", 100)), "and free again")
+        XCTAssertEqual(budget.snapshot("s1")["traceway.collection.dropped"], 1)
+    }
+
+    /// Two clips being assembled at once carry the same new picture: its
+    /// room is held once, and it is counted once, by whichever is admitted.
+    func testTwoClipsThatCarryTheSamePictureHoldItsRoomOnce() {
+        let budget = CollectionBudget(maxImageBytes: 100)
+        budget.use("s1")
+        XCTAssertTrue(budget.holdImage("s1", picture("a", 60)))
+        XCTAssertTrue(budget.holdImage("s1", picture("a", 60)))
+        XCTAssertTrue(budget.holdImage("s1", picture("b", 40)), "60 are held, not 120")
+        // The first clip is dropped: the second still holds the picture.
+        budget.release([picture("a", 60)])
+        XCTAssertFalse(budget.holdImage("s1", picture("c", 1)))
+        XCTAssertTrue(budget.admit("s1", bytes: 1, pictures: [picture("a", 60), picture("b", 40)]))
+        XCTAssertEqual(imageBytes(budget, "s1"), 100)
+        XCTAssertFalse(budget.holdImage("s1", picture("c", 1)))
+    }
+
+    /// The last segment of a session is assembled and admitted when the
+    /// next session has begun: what the ended one had counted is still
+    /// known, and is not counted for it again.
+    func testTheSessionJustLeftKeepsWhatItCounted() {
+        let store = StateStore(directory: nil)
+        let budget = CollectionBudget(maxImageBytes: 100, store: store)
+        budget.use("s1")
+        XCTAssertTrue(budget.holdImage("s1", picture("a", 60)))
+        XCTAssertTrue(budget.admit("s1", bytes: 1, pictures: [picture("a", 60)]))
+        budget.use("s2")
+        XCTAssertTrue(budget.holdImage("s1", picture("a", 60)))
+        XCTAssertFalse(budget.holdImage("s1", picture("b", 60)), "s1 has 40 left")
+        XCTAssertTrue(budget.admit("s1", bytes: 1, pictures: [picture("a", 60)]))
+        XCTAssertEqual(imageBytes(budget, "s1"), 60)
+        XCTAssertEqual(imageBytes(budget, "s2"), 0)
     }
 
     func testWithoutASessionPicturesAreRefusedAndNothingIsSaved() {
@@ -82,6 +168,9 @@ final class CollectionBudgetTests: XCTestCase {
         let budget = CollectionBudget(maxBytes: 1000, store: store)
         XCTAssertNil(budget.currentSession)
         XCTAssertFalse(budget.admitImage(bytes: 1))
+        XCTAssertFalse(budget.hasImageAllowance)
+        XCTAssertFalse(budget.holdImage(nil, picture("a", 1)), "nothing is counted without a session")
+        XCTAssertNil(budget.currentSession)
         XCTAssertTrue(budget.admit(nil, bytes: 10))
         XCTAssertNil(store.get("budget"))
         XCTAssertTrue(budget.admit("s1", bytes: 10))

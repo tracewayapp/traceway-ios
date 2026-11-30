@@ -85,7 +85,9 @@ public struct TracewayOptions: @unchecked Sendable {
     /// a token.
     public var telemetry: TracewayTelemetry?
     /// URL prefixes whose requests carry a W3C `traceparent` header naming
-    /// the request's client span, so backend spans join the app's trace.
+    /// the request's client span, so backend spans join the app's trace. An
+    /// entry that names a host (`https://api.example.com`) matches that host
+    /// only, on any port and whatever the case of the host.
     public var propagateTraceHeaderUrls: [String]
     /// Exceptions and messages that are not reported, matched against their
     /// first line `Type: message` (never the stack frames). Nil uses

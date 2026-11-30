@@ -256,7 +256,15 @@ policy: the lower of the remote setting `replay.images` (`off`, `wifi` or
   picture left the screen.
 - **Budget**: at most 4 MiB of encoded image data per session, counted in
   `CollectionBudget` and saved with the replay budget; past it, pictures stay
-  placeholders. A new session encodes and counts its pictures again.
+  placeholders. What counts are the pictures that leave the device: a
+  picture is counted once per session, when the first segment that carries
+  it is admitted for upload (where the segment's bytes are counted against
+  the session's 50 MiB), not when it is encoded. A segment that is dropped
+  or refused, and a frame that leaves the ring unsent, count nothing. A clip
+  carries a picture that is not counted yet only while it still fits the
+  allowance; one that does not is left out of the clip, and its node draws
+  the placeholder. New pictures are encoded only while the session has
+  allowance left. A new session encodes and counts its pictures again.
   Each independently playable clip or segment also allows 128 KiB of serialized
   raster data URLs, including PNG glyph masks. Their UTF-8 byte count includes
   the prefix, base64 data and repeated appearances in snapshots and mutations.
@@ -369,7 +377,7 @@ gzipped, to `/api/recordings`; an exception's clip carries its
 | pictures per recorder | 128, the one shown longest ago evicted first; a rule lingers 30 s |
 | picture size | 384 px longest side (JPEG), 192 px with transparency (PNG), 48 KiB encoded |
 | inline raster data per playable clip or segment | 128 KiB of serialized data URLs; a streamed segment ends early instead of passing it |
-| image data per session | 4 MiB |
+| image data per session | 4 MiB of pictures uploaded, each counted once |
 | replay per session | 50 MiB and 10,000 rrweb events (`CollectionBudget`) |
 | upload queue | 10 MiB, retries after 5 s, 30 s and 120 s |
 | SwiftUI text | read at most once a second per hosting view, 400 elements, 200 texts |
@@ -391,6 +399,9 @@ gzipped, to `/api/recordings`; an exception's clip carries its
   and pointers, glyph PNGs, the shared stylesheet and the fixed ids.
 - `ReplayImagesTests.swift` (every platform): the images policy, encoding
   sizes, the picture rule and placements, the per-session allowance.
+- `ReplayPictureBudgetTests.swift` (every platform): pictures are counted
+  when a segment that carries them is uploaded, with the recorder, the
+  controller and the budget as the SDK runs them.
 - `UIKitWireframeTests.swift` (iOS Simulator): what each kind of view becomes,
   masks, scrolling, alerts, the keyboard, SwiftUI, and pictures (off and
   metered stay placeholders, `always` inlines a JPEG, masks stay placeholders,

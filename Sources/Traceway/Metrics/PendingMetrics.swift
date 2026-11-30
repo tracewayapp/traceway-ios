@@ -52,6 +52,14 @@ final class PendingMetrics {
         write(store, list)
     }
 
+    /// Puts back a payload that was taken and then not sent, with the time
+    /// it has waited since.
+    func restore(_ store: StateStore, _ payload: PendingPayload) {
+        var list = read(store).filter { $0["id"]?.string != payload.id }
+        list.append(["id": .string(payload.id), "t": JSON(payload.timeMs), "p": .string(payload.body.base64EncodedString())])
+        write(store, list)
+    }
+
     func remove(_ store: StateStore, id: String) {
         let list = read(store)
         if list.contains(where: { $0["id"]?.string == id }) {

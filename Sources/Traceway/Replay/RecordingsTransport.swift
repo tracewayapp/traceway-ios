@@ -28,7 +28,13 @@ struct RecordingSegment {
 /// Sends replay clips to the dedicated, non-OpenTelemetry recordings
 /// endpoint. Failed batches are retried a few times with growing delays and
 /// then dropped, so a server that keeps rejecting them cannot grow memory;
-/// what waits is bounded by `maxQueuedBytes` too, oldest first. Thread-safe.
+/// what waits is bounded by `maxQueuedBytes` too, oldest first.
+///
+/// A 401, 403 or 404 (a wrong or revoked token, a wrong address) is not
+/// about one batch: what waits is given up with the refused batch, and
+/// while the endpoint's `RefusalGate` is paused (a minute at first, up to
+/// 30 while the server keeps refusing) segments are given up at once,
+/// without a request. Thread-safe.
 final class RecordingsTransport {
     static let defaultRetryDelaysMs: [Int] = [5000, 30_000, 120_000]
     static let permanentFailures: Set<Int> = [400, 401, 403, 404, 413, 422]
@@ -38,6 +44,7 @@ final class RecordingsTransport {
     let maxQueuedBytes: Int
     private let transport: HTTPTransport
     private let retryDelaysMs: [Int]
+    private let gate: RefusalGate
     private let queue = DispatchQueue(label: "app.traceway.recordings", qos: .utility)
 
     private struct Batch {
@@ -57,18 +64,22 @@ final class RecordingsTransport {
     /// Called on the transport's queue whenever segments are given up.
     var onFailure: (() -> Void)?
 
+    /// `now`: a monotonic clock in milliseconds, for the pause after a
+    /// refusal.
     init(
         url: URL?,
         token: String,
         transport: HTTPTransport,
         retryDelaysMs: [Int] = RecordingsTransport.defaultRetryDelaysMs,
-        maxQueuedBytes: Int = 10 * 1024 * 1024
+        maxQueuedBytes: Int = 10 * 1024 * 1024,
+        now: @escaping () -> Int64 = Outbox.monotonicMs
     ) {
         self.url = url
         self.token = token
         self.transport = transport
         self.retryDelaysMs = retryDelaysMs
         self.maxQueuedBytes = maxQueuedBytes
+        gate = RefusalGate(endpoint: url.map(RefusalGate.name) ?? "the recordings endpoint", now: now)
     }
 
     var failedSegments: Int { queue.sync { _failedSegments } }
@@ -79,6 +90,11 @@ final class RecordingsTransport {
         guard !segments.isEmpty, url != nil else { return }
         let bytes = segments.reduce(0) { $0 + $1.bytes }
         queue.async {
+            if self.gate.paused {
+                // Given up as the refused batch was, without a request.
+                self.failed(segments.count)
+                return
+            }
             self.batches.append(Batch(segments: segments, bytes: bytes))
             self.queuedBytes += bytes
             while self.queuedBytes > self.maxQueuedBytes, self.batches.count > 1 {
@@ -170,8 +186,17 @@ final class RecordingsTransport {
     /// Nil when the batch is done (sent or given up), else the delay before
     /// it is tried again.
     private func outcome(_ batch: Batch, _ result: HTTPResult) -> Int? {
+        let refused = gate.answered(result.statusCode)
         if result.isSuccess {
             _sentSegments += batch.segments.count
+            return nil
+        }
+        if refused {
+            // The token or the address is refused, and with it what waits
+            // behind this batch: all of it is given up.
+            failed(batches.reduce(batch.segments.count) { $0 + $1.segments.count })
+            batches = []
+            queuedBytes = 0
             return nil
         }
         if RecordingsTransport.permanentFailures.contains(result.statusCode) {
