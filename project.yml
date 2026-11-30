@@ -79,6 +79,7 @@ targets:
           - TracewayClientTests.swift
           - AppExitsClientTests.swift
           - LogReadTests.swift
+          - ReplayPictureBudgetClientTests.swift
       - path: CI/DeviceTests
     dependencies:
       - target: TracewayExample
