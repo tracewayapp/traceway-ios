@@ -176,8 +176,16 @@ final class WireframeCapture {
         )
         var children: [VNode] = []
         for window in windows {
-            collectMasks(in: window, screen: main)
-            visit(window, scope, &children)
+            var windowScope = scope
+            if !collectMasks(in: window, screen: main) {
+                // The search for mask markers gave up in a window of this
+                // many views, and one may be among those it did not reach.
+                // Nothing of the window is recorded unmasked for that: all
+                // of it is recorded as under a mask.
+                windowScope.maskText = true
+                windowScope.blockImages = true
+            }
+            visit(window, windowScope, &children)
         }
         if let keyboard = keyboardFrame {
             let frame = main.convert(keyboard, from: main.screen.coordinateSpace)
@@ -909,13 +917,21 @@ final class WireframeCapture {
 
     // MARK: - Privacy
 
-    enum Privacy { case show, mask, hide }
+    /// From what shows all to what shows nothing: the stricter is greater.
+    enum Privacy: Int { case show, mask, hide }
 
     /// What may be recorded of text shown at `box`: a blank mask over it
     /// hides it, a blur mask or a masked subtree turns it into `*`.
     func privacy(_ box: WireframeRect, _ s: Scope) -> Privacy {
         if blankRects.contains(where: { $0.overlaps(box) }) { return .hide }
         if s.maskText || blurRects.contains(where: { $0.overlaps(box) }) { return .mask }
+        return .show
+    }
+
+    /// What this frame's mask markers say of `box`, whatever is above it.
+    func markerPrivacy(_ box: WireframeRect) -> Privacy {
+        if blankRects.contains(where: { $0.overlaps(box) }) { return .hide }
+        if blurRects.contains(where: { $0.overlaps(box) }) { return .mask }
         return .show
     }
 
@@ -927,12 +943,20 @@ final class WireframeCapture {
         }
     }
 
+    /// The most views of a window the search for mask markers looks at.
+    private static let maxMaskSearch = 6000
+
     /// The masks SwiftUI's `tracewayMask` modifier put over content
-    /// that has no views of its own.
-    private func collectMasks(in root: UIView, screen: UIWindow) {
+    /// that has no views of its own. False when the search gave up before
+    /// it had looked at every view of `root`: a marker may be among the
+    /// rest, and the caller masks the whole window.
+    private func collectMasks(in root: UIView, screen: UIWindow) -> Bool {
+        // No marker was ever made: there is none to find.
+        guard TracewayMaskMarkerView.exists else { return true }
         var stack: [UIView] = [root]
         var count = 0
-        while let view = stack.popLast(), count < 6000 {
+        while let view = stack.popLast() {
+            if count >= WireframeCapture.maxMaskSearch { return false }
             count += 1
             if view.isHidden { continue }
             if view is TracewayMaskMarkerView, let mode = view.maskInEffect {
@@ -954,6 +978,7 @@ final class WireframeCapture {
             if case .blank? = view.maskInEffect { continue }
             stack.append(contentsOf: view.subviews)
         }
+        return true
     }
 
     /// Where `view` shows on screen, placed as the walk places content:

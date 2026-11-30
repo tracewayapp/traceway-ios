@@ -127,6 +127,36 @@ final class NetworkSpanTests: XCTestCase {
         XCTAssertLessThanOrEqual(NetworkInstrumentation.unfinishedSpans, unfinished, "a span begun and not ended")
     }
 
+    /// The instrumentation keeps the request of every task that resumes,
+    /// whether it makes a span of it or not, until a delegate of the task's
+    /// session is told the task is over. The SDK's own uploads are such
+    /// tasks (every batch, every replay segment, every config poll): none
+    /// of them stays there once it was answered.
+    func testTheSDKsOwnUploadsLeaveNoRequestInTheInstrumentation() throws {
+        _ = try start()
+        let transport = URLSessionTransport(protocolClasses: [StubProtocol.self])
+        defer { transport.session.invalidateAndCancel() }
+        let before = try XCTUnwrap(NetworkInstrumentation.keptRequests,
+                                   "this version of the instrumentation keeps its requests elsewhere")
+        // The client's own server: the stub answers in its place.
+        let logs = try XCTUnwrap(URL(string: "https://traceway.example.com/api/otel/v1/logs"))
+        let answered = DispatchGroup()
+        let statuses = Locked<[Int]>([])
+        for _ in 0..<20 {
+            answered.enter()
+            transport.post(url: logs, headers: [:], body: Data("a batch".utf8), timeout: 10) { result in
+                statuses.withValue { $0.append(result.statusCode) }
+                answered.leave()
+            }
+        }
+        XCTAssertEqual(answered.wait(timeout: .now() + 30), .success, "the uploads were answered")
+        XCTAssertEqual(statuses.value, Array(repeating: 200, count: 20))
+        // (The instrumentation hears of a task's end on the session's
+        // delegate queue, a moment after the upload's own completion.)
+        XCTAssertTrue(eventually(timeout: 10) { NetworkInstrumentation.keptRequests == before },
+                      "requests kept: \(String(describing: NetworkInstrumentation.keptRequests)), before the uploads: \(before)")
+    }
+
     /// The instrumentation's own delegate classes are found by name: a
     /// version that renames them must not lose the async spans unnoticed.
     func testTheInstrumentationsOwnDelegateClassesAreFound() {

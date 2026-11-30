@@ -62,11 +62,16 @@ enum CrashRecordStore {
 
         var result: [CrashRecord] = []
         for file in files where file.pathExtension == "tw" {
-            // Removed before it is read: a file that cannot be reported must
-            // not come back at every start.
-            let text = try? String(contentsOf: file, encoding: .utf8)
+            guard let data = try? Data(contentsOf: file) else {
+                // It cannot be read now (the device is locked): left for a
+                // start that can, unless it is unreadable for good.
+                if !LeftFile.waitsForALaterStart(file) { try? fileManager.removeItem(at: file) }
+                continue
+            }
+            // Removed once it was read, before it is parsed: a file that
+            // cannot be reported must not come back at every start.
             try? fileManager.removeItem(at: file)
-            if let text = text, let record = parse(text: text) {
+            if let text = String(data: data, encoding: .utf8), let record = parse(text: text) {
                 result.append(record)
             }
         }

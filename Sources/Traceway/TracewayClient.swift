@@ -624,9 +624,12 @@ public final class TracewayClient: @unchecked Sendable {
         if diagnostics != nil {
             CrashReporter.discardUnscopedReports(support: supportDirectory(), state: stateDir)
         }
-        appHangs?.setDirectory(diagnostics)
         let crashes = reportEarlierRuns(diagnostics)
         let fatalHang = reportFatalHang(diagnostics)
+        // A hang the last run left that cannot be read now stays for a start
+        // that can: this run keeps its own hangs in memory, where it would
+        // write over that file and remove it.
+        appHangs?.setDirectory(AppHangMonitor.leftFatal(directory: diagnostics) ? nil : diagnostics)
         checkLastRunExit(stateDir, crashRecorded: crashes > 0 || fatalHang)
 
         if remoteConfigEnabled, let endpoints = endpoints {
@@ -1355,6 +1358,13 @@ public final class TracewayClient: @unchecked Sendable {
     /// for. The same on Android.
     static let mainThreadFlushLimit: TimeInterval = 2
 
+    /// How long a `flush` or `shutdown` asked to wait `timeout` seconds
+    /// (nil: until done) waits: that long, and never longer than
+    /// `mainThreadFlushLimit` on the main thread.
+    static func waitLimit(_ timeout: TimeInterval?, onMainThread: Bool) -> TimeInterval? {
+        onMainThread ? min(timeout ?? mainThreadFlushLimit, mainThreadFlushLimit) : timeout
+    }
+
     /// Sends everything that is ready now: queued records, replay clips and
     /// telemetry that failed earlier, waiting at most `timeout` seconds (10
     /// by default, as on Android; nil waits until done), and at most 2
@@ -1365,9 +1375,7 @@ public final class TracewayClient: @unchecked Sendable {
             flushSession {}
             return
         }
-        let limit = Thread.isMainThread
-            ? min(timeout ?? TracewayClient.mainThreadFlushLimit, TracewayClient.mainThreadFlushLimit)
-            : timeout
+        let limit = TracewayClient.waitLimit(timeout, onMainThread: Thread.isMainThread)
         let started = DispatchTime.now()
         awaitLogReads(timeout: min(0.5, max(0, limit ?? 0.5)))
         let done = DispatchSemaphore(value: 0)
@@ -1455,7 +1463,7 @@ public final class TracewayClient: @unchecked Sendable {
         shutdownLock.unlock()
         stopProcessCapture()
         if first { stop() }
-        awaitStopped(timeout: Thread.isMainThread ? TracewayClient.mainThreadFlushLimit : 10)
+        awaitStopped(timeout: TracewayClient.waitLimit(10, onMainThread: Thread.isMainThread) ?? 10)
     }
 
     /// Waits up to `timeout` seconds for a shutdown under way.
@@ -1483,9 +1491,16 @@ public final class TracewayClient: @unchecked Sendable {
                 done.leave()
                 return
             }
+            // An exception captured just before the shutdown waits for the
+            // read of the unified log: it is recorded now, without the
+            // lines still unread, or it would find the client stopped.
+            self.runLogWaiters()
             // The next run must not take this one's end for a crash.
             self.runShutDown()
             self.stopLogCapture()
+            // What a streaming session recorded since its last segment goes
+            // up with the last flush, under the session, as when it ends.
+            if let session = self.sessions?.current { self.replay.onSessionEnd(session.id) }
             // Nothing more is captured while the last flush runs (it can
             // take seconds); a client that takes over starts its own.
             self.replay.stop()
@@ -2684,6 +2699,18 @@ extension TracewayClient {
             return taken
         }
         for job in jobs { onQueue(job.value) }
+    }
+
+    /// Runs the work waiting for a log read now, whether the read is done
+    /// or not (the client stops). On the client's queue.
+    private func runLogWaiters() {
+        let jobs = waitingForLogs.withValue { waiting -> [Unchecked<() -> Void>] in
+            let taken = waiting.jobs
+            waiting.read = nil
+            waiting.jobs = []
+            return taken
+        }
+        for job in jobs { job.value() }
     }
 
     /// The lines logged so far, read within `timeout` seconds (a crash is

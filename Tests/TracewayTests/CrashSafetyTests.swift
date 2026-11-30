@@ -297,12 +297,13 @@ final class CrashSafetyTests: XCTestCase {
     // MARK: - Fault injection (§13.6)
 
     /// The network fails in every way: no answer, errors, garbage bodies,
-    /// absurd headers. Calls return, `flush` keeps to its time, and the
-    /// client goes on working once the server answers again.
+    /// absurd headers. Calls return, `flush` returns while a request still
+    /// has no answer, and the client goes on working once the server
+    /// answers again.
     func testANetworkThatFailsInEveryWayLeavesTheClientWorking() throws {
         let lock = NSLock()
         var calls = 0
-        let flaky = FakeHTTP { request in
+        let flaky = HeldHTTP { _ in
             lock.lock()
             calls += 1
             let n = calls
@@ -310,7 +311,8 @@ final class CrashSafetyTests: XCTestCase {
             switch n % 5 {
             case 0: return HTTPResult(statusCode: 503, headers: ["retry-after": "99999999999999999999"])
             case 1: return HTTPResult(statusCode: 200, body: Data((0..<64).map { UInt8($0 * 37 % 256) }))
-            case 2: return .noAnswer
+            // No answer, for as long as the test keeps it.
+            case 2: return nil
             case 3: return HTTPResult(statusCode: 429, headers: ["retry-after": "-1"])
             default: return HTTPResult(statusCode: 500, body: Data("{".utf8))
             }
@@ -319,11 +321,17 @@ final class CrashSafetyTests: XCTestCase {
                                transport: flaky, replay: FakeReplaySource())
         for i in 0..<20 { Traceway.captureMessage("while the network fails \(i)") }
         client.appPaused {}
-        let began = Date()
+        XCTAssertTrue(eventually { flaky.unanswered > 0 }, "a request waits for its answer")
         client.flush(timeout: 3)
-        XCTAssertLessThan(Date().timeIntervalSince(began), 10)
+        // Not a bound on the time it took, which a runner that stalls makes
+        // wrong: `flush` is back and the network still owes an answer, so it
+        // waited for its own limit (`testFlushAndShutdownWaitLimits`) and
+        // not for the network. A flush that waits for the network never
+        // gets here.
+        XCTAssertGreaterThan(flaky.unanswered, 0, "flush returned without the network's answer")
         XCTAssertNotNil(client.currentSessionId)
         flaky.handler = { _ in HTTPResult(statusCode: 200) }
+        flaky.release()
         client.shutdown()
         let next = try start()
         assertStillWorks(next, "after the network failed")
@@ -1162,6 +1170,32 @@ extension CrashSafetyTests {
         XCTAssertTrue(spin { fake.ended.count == 1 }, "the task ended")
         for expire in fake.expirations { expire() }
         XCTAssertEqual(fake.ended.count, 1, "ended once")
+    }
+
+    /// The app goes to the background, comes back and goes again while the
+    /// flush of the first trip still runs. Each flush has a background task
+    /// of its own: sharing the first one's, the second flush was left
+    /// without a task when the first one ended it, and the system suspends
+    /// an app that has none.
+    func testASecondTripToTheBackgroundHasATaskOfItsOwn() throws {
+        let fake = FakeBackgroundTasks()
+        let saved = PlatformHooks.backgroundTasks
+        PlatformHooks.backgroundTasks = fake
+        defer { PlatformHooks.backgroundTasks = saved }
+        let client = try start(TracewayOptions(captureMetrics: false))
+        PlatformHooks.install(client)
+        // Out, back and out again: the first trip's task is still open, for
+        // its flush ends it on the main thread, which is busy here.
+        let center = NotificationCenter.default
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(spin { fake.begun == 2 }, "a task for each trip: \(fake.begun)")
+        XCTAssertTrue(spin { fake.ended.count == 2 }, "each ended when its flush was done: \(fake.ended)")
+        XCTAssertEqual(Set(fake.ended.map { $0.rawValue }).count, fake.ended.count, "each ended once")
+        PlatformHooks.uninstall(for: ObjectIdentifier(client))
+        for expire in fake.expirations { expire() }
+        XCTAssertEqual(fake.ended.count, 2, "and not again when its time runs out")
     }
 
     /// IOS-9: device information read off the main thread while the main

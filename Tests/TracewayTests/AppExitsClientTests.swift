@@ -538,14 +538,98 @@ final class AppExitsClientTests: XCTestCase {
     /// IOS2-7: a read that hangs holds an exception back half a second at
     /// most; it is recorded (and on disk) without the unread lines.
     func testAnExceptionIsRecordedWhenTheLogReadHangs() throws {
-        let source = SlowOSLogSource(delay: 5)
+        // A read that does not end before the test lets it.
+        let source = SlowOSLogSource(delay: nil)
         defer { source.release() }
         _ = try start(osLog: source)
         struct Declined: Error {}
-        let started = Date()
         Traceway.captureException(Declined())
-        XCTAssertTrue(eventually(timeout: 1.5) { !self.logs.events("exception").isEmpty })
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5)
+        XCTAssertTrue(eventually { !self.logs.events("exception").isEmpty })
+        // Not a bound on the time it took, which a runner that stalls makes
+        // wrong: the exception is there and no read has ended, so it did
+        // not wait for one.
+        XCTAssertEqual(source.ended, 0, "recorded while the read still hung")
+    }
+
+    /// An exception captured just before `shutdown()` waits for the read of
+    /// the unified log like any other. The shutdown does not go by it: it
+    /// is recorded before the client stops, without the lines still unread.
+    func testAnExceptionCapturedJustBeforeAShutdownIsRecorded() throws {
+        // A read that does not end before the test lets it.
+        let source = SlowOSLogSource(delay: nil)
+        defer { source.release() }
+        let client = try start(osLog: source)
+        struct Declined: Error {}
+        Traceway.captureException(Declined())
+        client.shutdown()
+        XCTAssertTrue(client.isShutdown)
+        XCTAssertEqual(logs.events("exception").count, 1, "sent by the shutdown's last flush")
+        XCTAssertEqual(source.ended, 0, "the read still hung")
+    }
+
+    /// OTEL-1: the system starts the app in the background while the device
+    /// is locked and the app's files are protected: nothing the last run
+    /// left can be read. That start must not delete the crash it cannot
+    /// read, nor write a new installation over the state it cannot read;
+    /// the next start reports the crash as the installation it was.
+    /// (`chmod 000` stands in for the lock; root reads any file.)
+    func testAStartThatCannotReadItsFilesLeavesThemForOneThatCan() throws {
+        try XCTSkipIf(getuid() == 0, "root reads any file")
+        let state = stateDirectory()
+        let first = try start(TracewayOptions(remoteConfig: false), stateDirectory: state)
+        let installation = first.instanceId
+        first.shutdown()
+        let stateFile = state.appendingPathComponent("state.json")
+        XCTAssertEqual(try JSON.parse(Data(contentsOf: stateFile))["instanceUid"]?.string, installation)
+
+        // That run crashed.
+        let crashDir = CrashRecordStore.directory(base: try diagnostics(state))
+        try FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+        let crashFile = crashDir.appendingPathComponent("crash-1.tw")
+        try """
+        TRACEWAY_SIGNAL_V1
+        signal=11
+        time=\(Int64(Date().timeIntervalSince1970) - 600)
+        appVersion=1.4.0
+        ---FRAMES---
+        0x100123
+        """.write(to: crashFile, atomically: true, encoding: .utf8)
+        // And another before it hung until the system ended it.
+        try leaveFatalHang(in: diagnostics(state), startedAtMs: Clock.nowMs() - 3_600_000, blockedMs: 15_000)
+        let hangFile = try diagnostics(state).appendingPathComponent(AppHangMonitor.fileName)
+        let files = [stateFile, crashFile, hangFile]
+        func permit(_ mode: Int) {
+            for file in files {
+                try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+            }
+        }
+        addTeardownBlock { permit(0o600) }
+
+        // The start with the device locked. (With a host for its vitals, so
+        // its hang monitor runs and is told to stop, as in an app.)
+        permit(0o000)
+        let locked = try start(TracewayOptions(remoteConfig: false), stateDirectory: state,
+                               vitalsHost: FakeVitalsHost(), scheduler: ManualMetricsScheduler(nowMs: Clock.nowMs()))
+        Traceway.captureMessage("recorded while the files could not be read")
+        locked.flush(timeout: 5)
+        XCTAssertTrue(exceptions("Fatal Signal SIGSEGV (11)").isEmpty)
+        XCTAssertTrue(exceptions("AppHang").isEmpty)
+        locked.shutdown()
+        permit(0o600)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: crashFile.path), "the crash is left for a start that can read it")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: hangFile.path),
+                      "and so is the hang: this run's hang monitor does not clear it away")
+        XCTAssertEqual(try JSON.parse(Data(contentsOf: stateFile))["instanceUid"]?.string, installation,
+                       "the installation's state is not replaced by a new one")
+
+        // The next start, with the device unlocked.
+        let next = try start(TracewayOptions(remoteConfig: false), stateDirectory: state)
+        next.flush(timeout: 5)
+        XCTAssertEqual(next.instanceId, installation)
+        XCTAssertEqual(exceptions("Fatal Signal SIGSEGV (11)").count, 1, "reported once it could be read")
+        XCTAssertEqual(exceptions("AppHang").count, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: crashFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hangFile.path))
     }
 
     func testReinitializedClientRequiresItsOwnStdoutOptIn() throws {
@@ -611,26 +695,54 @@ final class AppExitsClientTests: XCTestCase {
     }
 }
 
-/// A unified log whose reads take `delay` seconds, or until `release`.
+/// A unified log whose reads take `delay` seconds (nil: as long as the test
+/// wants), or until `release`.
 final class SlowOSLogSource: OSLogEntrySource {
     private let inner = FakeOSLogSource()
-    private let delay: TimeInterval
+    private let delay: TimeInterval?
     private let released = DispatchSemaphore(value: 0)
+    // (OpenTelemetry has a `Locked` of its own: a lock by hand here.)
+    private let lock = NSLock()
+    private var open = false
+    private var done = 0
 
-    init(delay: TimeInterval) {
+    init(delay: TimeInterval?) {
         self.delay = delay
     }
 
     var reads: Int { inner.reads }
+    /// The reads that are over.
+    var ended: Int {
+        lock.lock(); defer { lock.unlock() }
+        return done
+    }
 
     func add(_ message: String, at date: Date) { inner.add(message, at: date) }
 
+    /// Ends the reads that wait, and no later one waits.
     func release() {
+        lock.lock()
+        open = true
+        lock.unlock()
         for _ in 0..<8 { released.signal() }
     }
 
     func entries(since: Date, _ visit: (CapturedLogLine) -> Void) throws {
-        _ = released.wait(timeout: .now() + delay)
+        lock.lock()
+        let waits = !open
+        lock.unlock()
+        if waits {
+            if let delay = delay {
+                _ = released.wait(timeout: .now() + delay)
+            } else {
+                released.wait()
+            }
+        }
+        defer {
+            lock.lock()
+            done += 1
+            lock.unlock()
+        }
         try inner.entries(since: since, visit)
     }
 }

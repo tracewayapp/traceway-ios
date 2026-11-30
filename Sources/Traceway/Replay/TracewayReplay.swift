@@ -317,19 +317,27 @@ final class ReplayEngine {
         recordings = RecordingsTransport(
             url: endpoints.recordings, token: token, transport: overrides?.transport ?? URLSessionTransport.shared
         )
-        // A streamed segment must leave before the frame ring wraps.
-        let fps = CapturePacer.clampedFps(options.fps)
-        let ringMs = min(max(1, options.maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000 / fps
+        // A streamed segment should leave before the frame ring wraps, but
+        // a small ring must not make a streamed session an upload every
+        // fraction of a second: 5 to 10 seconds, as in `TracewayClient`.
         var engine: (() -> ReplayEngine?)?
         replay = ReplayController(
             transport: recordings,
             queue: ReplayEngine.queue,
             sessionId: { engine?()?.sessionId },
             nextSegmentIndex: { engine?()?.nextSegmentIndex() ?? 0 },
-            segmentMs: overrides?.segmentMs ?? min(max(Int(Double(ringMs) * 0.8), 200), 10_000),
+            segmentMs: overrides?.segmentMs ?? ReplayEngine.segmentMs(maxBufferFrames: options.maxBufferFrames, fps: options.fps),
             now: overrides?.now ?? Clock.nowMs
         )
         engine = { [weak self] in self }
+    }
+
+    /// How long a streamed segment is for a frame ring of `maxBufferFrames`
+    /// at `fps`: four fifths of the ring, held to 5 to 10 seconds.
+    static func segmentMs(maxBufferFrames: Int, fps: Int) -> Int {
+        let ringMs = min(max(1, maxBufferFrames), TracewayOptions.maxBufferFramesLimit) * 1000
+            / CapturePacer.clampedFps(fps)
+        return min(max(ringMs * 4 / 5, TracewayClient.minSegmentMs), 10_000)
     }
 
     private func begin() {
@@ -631,9 +639,9 @@ final class ReplayEngine {
                 guard let began = touches.removeValue(forKey: key) else { continue }
                 let tap = TapGesture.isTap(
                     dx: Double(point.x - began.start.x), dy: Double(point.y - began.start.y),
-                    durationMs: Int64(((touch.timestamp - began.time) * 1000).rounded())
+                    durationMs: millisecondsSaturating(touch.timestamp - began.time)
                 )
-                if tap { report(tapAt: point, in: window, view: touch.view) }
+                if tap { report(tapAt: point, in: window, view: touch.view, event: event) }
             case .cancelled:
                 touches.removeValue(forKey: key)
             default:
@@ -643,9 +651,11 @@ final class ReplayEngine {
         if touches.count > 32 { touches.removeAll() }
     }
 
-    private func report(tapAt point: CGPoint, in window: UIWindow, view: UIView?) {
+    private func report(tapAt point: CGPoint, in window: UIWindow, view: UIView?, event: UIEvent) {
         guard let handler = ReplayEngine.tapHandler.value else { return }
-        let path = UIViewPath.at(point, in: window) ?? view.map { UIViewPath(leaf: $0) }
+        // Found with the tap's own event, as the client finds it: an app's
+        // `hitTest(_:with:)` that unwraps its event traps on nil.
+        let path = TouchTracker.path(at: point, in: window, view: view, event: event)
         let target = path.flatMap { describeTap($0) }
         handler(TracewayTap(
             x: Double(point.x), y: Double(point.y),

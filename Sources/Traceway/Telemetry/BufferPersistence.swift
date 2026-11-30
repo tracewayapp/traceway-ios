@@ -42,13 +42,20 @@ final class BufferPersistence {
 
     /// The entries the last run saved for `sessionId`, within `maxAgeMs` and
     /// `maxBytes` (the newest win); anything else is dropped. The file is
-    /// removed once read, so the records cannot be sent twice.
+    /// removed once read, so the records cannot be sent twice; one that
+    /// cannot be read now (the device is locked) is left (`LeftFile`).
     func load(sessionId: String?, maxAgeMs: Int64, maxBytes: Int) -> [BufferEntry<TelemetryItem>] {
         guard let file = file else { return [] }
+        guard let sessionId = sessionId else {
+            clear()
+            return []
+        }
+        guard let data = try? Data(contentsOf: file) else {
+            if !LeftFile.waitsForALaterStart(file) { clear() }
+            return []
+        }
         defer { clear() }
-        guard let sessionId = sessionId,
-              let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode(Saved.self, from: data),
+        guard let saved = try? JSONDecoder().decode(Saved.self, from: data),
               saved.v == 1, saved.sessionId == sessionId, saved.d == destination
         else { return [] }
         let cutoff = Clock.nowMs() - maxAgeMs

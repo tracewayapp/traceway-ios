@@ -623,7 +623,12 @@ the SDK walks the app's
 windows at the end of a run-loop pass and turns what they show into HTML;
 the rest of the work runs off the main thread. A screen appearing, a pause in
 typing (300 ms) and a scroll coming to rest get a capture at once, whatever
-the pace. The walks take at most 100 ms of the main thread a second: a walk
+the pace. The SDK hears of a change from a layer property that changes,
+layout, drawing, an animation added to a layer, or a touch. A layer changed
+with its actions disabled (`CATransaction.setDisableActions(true)`, as a
+progress ring or a chart updated from a timer may do) tells it nothing:
+that change is in the replay with the next one that does, not at its own
+time. The walks take at most 100 ms of the main thread a second: a walk
 starts only while those of the last second took less, one walk reads at most
 3,000 views (a larger screen is recorded cut off there), and a walk that
 still took longer is paid back before the next one, so a 300 ms walk is
@@ -736,6 +741,9 @@ A masked view's text and label are also left out of recorded taps, and a
 id. These are the markers the other Traceway SDKs read as a CSS class, an
 Android view tag and a Flutter key. SwiftUI's `accessibilityIdentifier` is not
 readable from the view hierarchy, so SwiftUI masks with `.tracewayMask(_:)`.
+The SDK looks for these SwiftUI masks among the first 6,000 views of a
+window; a window with more is recorded masked as a whole (text as `*`,
+images as placeholders), never unmasked where a mask was not looked for.
 `tracewayPrivacyMask` (the property and the modifier) still works and is
 deprecated.
 
@@ -769,10 +777,10 @@ TracewayReplay.stop()
   (150), `debug`, `persistToDisk` (true).
 - **Nothing is recorded until `apply`** names a mode: `off`, `buffer` (the
   last frames stay on the device until `flush`) or `stream` (a segment every
-  10 seconds at most). `images` is `off`, `wifi` or `always`. An unknown
-  mode or image policy is the strictest, `off`. `maxAgeMs` bounds every
-  clip's lookback. A session that is not sampled, and the time without a
-  session, never stream.
+  5 to 10 seconds, whatever `maxBufferFrames` is). `images` is `off`, `wifi`
+  or `always`. An unknown mode or image policy is the strictest, `off`.
+  `maxAgeMs` bounds every clip's lookback. A session that is not sampled,
+  and the time without a session, never stream.
 - **Sessions**: `setSession` with another id uploads the last segment of a
   streaming session and starts the segment indexes of the new one at 0. The
   same id continues where its indexes stopped, also after the app restarted:
@@ -1112,7 +1120,10 @@ it came from, so upload them for every build you ship.
 
 The script never fails a build: a Release build without a token, no dSYM
 found, or a failed upload (with its HTTP status) are Xcode build warnings
-(`warning: traceway: …`). From CI after an archive:
+(`warning: traceway: …`). Nor does it hold one up: it gives a server 15
+seconds to connect, ends an upload that stands still for a minute, and once
+the server did not answer it leaves the other dSYMs of the build. From CI
+after an archive:
 
 ```sh
 TRACEWAY_UPLOAD_TOKEN="$TRACEWAY_UPLOAD_TOKEN" ./Scripts/upload_symbols.sh --dsym-dir build/MyApp.xcarchive/dSYMs

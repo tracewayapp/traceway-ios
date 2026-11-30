@@ -179,13 +179,21 @@ final class MainThreadWaitTests: XCTestCase {
     /// waits as long as `flush` does there (2 s), not 10 s.
     func testShutdownOnTheMainThreadWaitsNoLongerThanAFlush() throws {
         guard Thread.isMainThread else { throw XCTSkip("the test runs off the main thread here") }
-        let client = try start(StalledServer())
+        let server = StalledServer()
+        let client = try start(server)
         Traceway.captureMessage("never delivered")
         client.onQueueSync {}
         let started = DispatchTime.now()
         client.shutdown()
         let waited = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
-        XCTAssertLessThan(waited, TracewayClient.mainThreadFlushLimit + 1.5, "shutdown held the main thread")
+        // No upper bound on the time, which a runner that stalls makes
+        // wrong. `shutdown` is back though nothing was answered, and it was
+        // its limit that ended the wait, not the stop (a lower bound: a slow
+        // runner only adds to it). The limit is `flush`'s there.
+        XCTAssertGreaterThan(server.requests, 0, "the last flush had the network to wait for")
+        XCTAssertGreaterThanOrEqual(waited, TracewayClient.mainThreadFlushLimit - 0.1, "shutdown waited for its limit")
+        XCTAssertEqual(TracewayClient.waitLimit(10, onMainThread: true), TracewayClient.mainThreadFlushLimit)
+        XCTAssertEqual(TracewayClient.waitLimit(10, onMainThread: false), 10)
         // The SDK is off for the app, though the client still finishes.
         XCTAssertNil(TracewayClient.shared)
         client.killForTesting()

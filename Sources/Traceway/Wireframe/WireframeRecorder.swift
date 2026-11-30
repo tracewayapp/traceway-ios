@@ -62,6 +62,10 @@ final class WireframeRecorder: ReplaySource {
 
     static let maxPointers = 4000
     static let moveIntervalMs: Int64 = 50
+    /// A frame or touch this much older than the last one kept was not read
+    /// before it (that is a matter of milliseconds, of a capture queue that
+    /// was behind): the wall clock was set back in between.
+    static let clockStepMs: Int64 = 10_000
 
     /// The screen on top, shown as the replay's address. Called on the main
     /// thread at every capture.
@@ -90,6 +94,13 @@ final class WireframeRecorder: ReplaySource {
     private final class WeakScrollView {
         weak var view: UIScrollView?
         init(_ view: UIScrollView) { self.view = view }
+    }
+    /// Main thread: the windows the last read walked, which the frames show.
+    private var readWindows: [WeakWindow] = []
+
+    private final class WeakWindow {
+        weak var window: UIWindow?
+        init(_ window: UIWindow) { self.window = window }
     }
     /// Tests: called on the capture queue for each frame kept from a
     /// paced capture, with whether that ran on the main thread.
@@ -249,9 +260,14 @@ final class WireframeRecorder: ReplaySource {
 
     private func pushLocked(_ frame: WireframeFrame) -> Bool {
         // A frame read before the last one kept (a blank pushed when the app
-        // left the foreground), or while in the background, is stale.
+        // left the foreground), or while in the background, is stale. One
+        // that is older by more than `clockStepMs` was not read before it:
+        // the wall clock was set back.
         if paused { return false }
-        if let last = frames.last, frame.timestampMs < last.timestampMs { return false }
+        if let last = frames.last, frame.timestampMs < last.timestampMs {
+            guard last.timestampMs - frame.timestampMs > WireframeRecorder.clockStepMs else { return false }
+            dropStampedAfter(frame.timestampMs)
+        }
         if let last = frames.last, last.screen === frame.screen,
            last.width == frame.width, last.height == frame.height {
             return false
@@ -259,6 +275,16 @@ final class WireframeRecorder: ReplaySource {
         frames.append(frame)
         if frames.count > maxFrames { frames.removeFirst(frames.count - maxFrames) }
         return true
+    }
+
+    /// The wall clock was set back to `ms`: what is held from later is, by
+    /// the clock, still to come. It goes, or nothing read from now on would
+    /// be kept, and no clip cut, until the clock has caught up. Called with
+    /// the lock held.
+    private func dropStampedAfter(_ ms: Int64) {
+        frames.removeAll { $0.timestampMs > ms }
+        pointers.removeAll { $0.timestampMs > ms }
+        lastMoveMs.removeAll()
     }
 
     var captureStats: CapturePacer.Stats? { pacer.stats }
@@ -295,7 +321,9 @@ final class WireframeRecorder: ReplaySource {
     func pointerMove(pointer: Int, x: Double, y: Double, touch: Bool) {
         let ms = now()
         lock.lock()
-        if let last = lastMoveMs[pointer], ms - last < WireframeRecorder.moveIntervalMs {
+        // (`ms >= last`: not against a move the clock, set back, has yet
+        // to reach.)
+        if let last = lastMoveMs[pointer], ms >= last, ms - last < WireframeRecorder.moveIntervalMs {
             lock.unlock()
             return
         }
@@ -322,6 +350,9 @@ final class WireframeRecorder: ReplaySource {
     private func add(_ pointer: WireframePointer) {
         lock.lock(); defer { lock.unlock() }
         guard running, !paused else { return }
+        if let last = pointers.last, last.timestampMs - pointer.timestampMs > WireframeRecorder.clockStepMs {
+            dropStampedAfter(pointer.timestampMs)
+        }
         pointers.append(pointer)
         if pointers.count > WireframeRecorder.maxPointers {
             pointers.removeFirst(pointers.count - WireframeRecorder.maxPointers)
@@ -691,7 +722,17 @@ final class WireframeRecorder: ReplaySource {
             CFRunLoopObserverInvalidate(observer)
         }
         runLoopObserver = nil
-        readRequest.value = nil
+        // The read a tick asked for goes with the recorder. When that tick
+        // came after the recorder was started again (a stop and a start
+        // from another thread both wait for the main thread, and the clock
+        // of before ticks meanwhile), `stop` has told the pacer already and
+        // the pacer counts this read as under way: it is told again, or it
+        // would wait for the read and find every later tick busy.
+        let dropped = readRequest.withValue { request -> Bool in
+            defer { request = nil }
+            return request != nil
+        }
+        if dropped { pacer.abandon() }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         keyboardFrame = nil
@@ -808,12 +849,9 @@ final class WireframeRecorder: ReplaySource {
         capture.imagePolicy = policy
         if capture.images.budget == nil { capture.images.budget = imageBudget }
         let started = CFAbsoluteTimeGetCurrent()
-        let frame: WireframeFrame?
-        if let windows = windows?() {
-            frame = capture.capture(windows: windows, timestampMs: now(), href: screenName?(), keyboardFrame: keyboardFrame)
-        } else {
-            frame = capture.captureScreen(timestampMs: now(), href: screenName?(), keyboardFrame: keyboardFrame)
-        }
+        let shown = windows?() ?? WireframeRoots.visibleWindows()
+        readWindows = shown.map { WeakWindow($0) }
+        let frame = capture.capture(windows: shown, timestampMs: now(), href: screenName?(), keyboardFrame: keyboardFrame)
         let seconds = CFAbsoluteTimeGetCurrent() - started
         sawMotion.value = capture.sawMotion
         if !capture.movingScrollViews.isEmpty {
@@ -842,9 +880,15 @@ final class WireframeRecorder: ReplaySource {
         guard event.type == .touches, let touches = event.allTouches, isRunning else { return }
         tw_mark_screen_changed()
         for touch in touches {
-            // The keyboard is a neutral box: where its keys are pressed is
-            // not recorded either.
-            if let window = touch.window, ClassInfo.of(window).isKeyboardWindow { continue }
+            if let window = touch.window {
+                // The keyboard is a neutral box: where its keys are pressed
+                // is not recorded either.
+                if ClassInfo.of(window).isKeyboardWindow { continue }
+                // Nor is a touch in a window the frames do not show (another
+                // scene's, beside this one on an iPad): it would be drawn
+                // over the recorded one, where nothing was touched.
+                if !shows(window) { continue }
+            }
             let point = position(of: touch)
             let x = Double(point.x), y = Double(point.y)
             let pointer = ObjectIdentifier(touch).hashValue
@@ -869,6 +913,15 @@ final class WireframeRecorder: ReplaySource {
                 break
             }
         }
+    }
+
+    /// Whether the frames show `window`: one of those the last read walked,
+    /// or one that is on screen since (an alert's). While no window is
+    /// recorded there is none to tell a touch from.
+    private func shows(_ window: UIWindow) -> Bool {
+        if readWindows.contains(where: { $0.window === window }) { return true }
+        let current = windows?() ?? WireframeRoots.visibleWindows()
+        return current.isEmpty || current.contains { $0 === window }
     }
 
     /// Where a touch is, in points of the screen the frames show.

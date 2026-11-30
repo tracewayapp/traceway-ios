@@ -57,7 +57,8 @@ enum CrashReporter {
         #endif
     }
 
-    /// The crashes earlier runs left on disk; the files are removed.
+    /// The crashes earlier runs left on disk; the files are removed once
+    /// they were read (`LeftFile`).
     static func takePendingCrashes(baseDir: URL?) -> [CrashRecord] {
         guard let baseDir = baseDir else { return [] }
         return CrashRecordStore.convertPending(dir: CrashRecordStore.directory(base: baseDir))

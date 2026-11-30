@@ -78,7 +78,6 @@ final class PlatformHooks {
     private weak var client: TracewayClient?
     private let clientId: ObjectIdentifier
     private var observers: [NSObjectProtocol] = []
-    private var backgroundTask: BackgroundTask?
     let recorder: WireframeRecorder?
     let touches = TouchTracker()
     /// Frames, lifecycle and the main thread for the app performance metrics.
@@ -218,16 +217,12 @@ final class PlatformHooks {
     /// flush's completion and by its expiration handler, not by the hooks:
     /// it ends even when the hooks are gone first (a shutdown, or a newer
     /// client), since iOS kills an app whose task is still open when its
-    /// time runs out.
+    /// time runs out. Each trip to the background has a task of its own:
+    /// one shared with a flush still running from the trip before ended
+    /// with that flush, and left this one without a task.
     private func didEnterBackground() {
         guard let client = client else { return }
-        let task: BackgroundTask
-        if let open = backgroundTask, open.isOpen {
-            task = open
-        } else {
-            task = BackgroundTask(PlatformHooks.backgroundTasks, name: "Traceway flush")
-            backgroundTask = task
-        }
+        let task = BackgroundTask(PlatformHooks.backgroundTasks, name: "Traceway flush")
         client.appPaused { DispatchQueue.main.async { task.end() } }
     }
 
@@ -441,14 +436,19 @@ enum Swizzle {
 
 private typealias VoidIMP = @convention(c) (AnyObject, Selector) -> Void
 private typealias ActionIMP = @convention(c) (AnyObject, Selector, NSString) -> AnyObject?
+private typealias AnimationIMP = @convention(c) (AnyObject, Selector, CAAnimation, NSString?) -> Void
 
 /// What tells the wireframe that something on screen may have changed,
 /// the way a draw callback does on Android and Flutter: Core Animation looks
 /// up an action for every animatable layer property that changes (frame,
-/// colour, opacity, contents, …), and a layer that needs layout or drawing
-/// asks for it. Each bumps `tw_screen_changes()` (one atomic increment) and
-/// calls the method it replaced; the capture reads the screen only after a
-/// change. Installed once, when a recorder starts.
+/// colour, opacity, contents, …), a layer that needs layout or drawing
+/// asks for it, and an animation added by hand (a shake, a pulse) shows a
+/// change no property makes. Each bumps `tw_screen_changes()` (one atomic
+/// increment) and calls the method it replaced; the capture reads the
+/// screen only after a change. Installed once, when a recorder starts.
+/// Not heard of: a property changed with actions disabled
+/// (`CATransaction.setDisableActions(true)`), for which Core Animation
+/// looks up no action; it is in the replay with the next change that is.
 enum ScreenChangeHooks {
     private static let once = Locked(false)
 
@@ -478,6 +478,15 @@ enum ScreenChangeHooks {
             let block: @convention(block) (AnyObject, NSString) -> AnyObject? = { layer, key in
                 tw_mark_screen_changed()
                 return call(layer, action, key)
+            }
+            return block
+        }
+        let add = #selector(CALayer.add(_:forKey:))
+        Swizzle.replace(CALayer.self, add) { original in
+            let call = unsafeBitCast(original, to: AnimationIMP.self)
+            let block: @convention(block) (AnyObject, CAAnimation, NSString?) -> Void = { layer, animation, key in
+                tw_mark_screen_changed()
+                call(layer, add, animation, key)
             }
             return block
         }
@@ -670,6 +679,35 @@ enum NetworkInstrumentation {
         lock.lock()
         defer { lock.unlock() }
         return instrumentation?.startedRequestSpans.count ?? 0
+    }
+
+    /// The requests the instrumentation holds: one for each task that
+    /// resumed, until a delegate of its session is told the task is over
+    /// (tests). They are private to the instrumentation, so they are read
+    /// with a mirror, on the queue it changes them on; nil when a version
+    /// of it keeps them elsewhere.
+    static var keptRequests: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let instrumentation = instrumentation else { return 0 }
+        // Stored properties are read one by one, as asked for. Its queue is
+        // looked for from the last one back, so the requests themselves are
+        // not read before the queue is held.
+        let fields = Mirror(reflecting: instrumentation).children
+        var queue: DispatchQueue?
+        var offset = fields.count - 1
+        while offset >= 0, queue == nil {
+            let field = fields[fields.index(fields.startIndex, offsetBy: offset)]
+            if field.label == "queue" { queue = field.value as? DispatchQueue }
+            offset -= 1
+        }
+        guard let held = queue else { return nil }
+        return held.sync {
+            for field in Mirror(reflecting: instrumentation).children where field.label == "requestMap" {
+                return Mirror(reflecting: field.value).children.count
+            }
+            return nil
+        }
     }
 }
 #endif

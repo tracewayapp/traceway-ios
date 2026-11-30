@@ -194,22 +194,36 @@ final class LogCaptureTests: XCTestCase {
     func testASlowSinkNeverHoldsTheWriterUp() throws {
         let (path, fd) = try openFile()
         let received = Locked(0)
+        let calls = Locked(0)
+        let gate = DispatchSemaphore(value: 0)
+        // A sink that does not return from its first lines before the test
+        // lets it.
         let tee = try XCTUnwrap(StreamTee(fd: fd, name: "stderr", onLines: { new in
-            Thread.sleep(forTimeInterval: 0.3)
+            if calls.withValue({ count -> Bool in
+                count += 1
+                return count == 1
+            }) { gate.wait() }
             received.withValue { $0 += new.count }
         }))
+        defer { gate.signal() }
         let line = String(repeating: "x", count: 99) + "\n"
-        let started = Date()
+        writeAll(fd, line)
+        XCTAssertTrue(eventually { calls.value == 1 }, "the sink has the first line and keeps it")
         for _ in 0..<20_000 { writeAll(fd, line) }
         // Were the lines handed over on the reader's thread, the pipe would
-        // fill at every pause of the sink and the writer wait for it.
-        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+        // fill while the sink keeps them and the writer wait for it: these
+        // writes would not return. Not a bound on the time they took, which
+        // a runner that stalls makes wrong: they are done, everything
+        // reached the original, and the sink has still not returned.
         tee.stop()
         close(fd)
+        XCTAssertTrue(eventually { tee.readerEnded })
         let size = (try FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue
-        XCTAssertEqual(size, 2_000_000, "the original got everything")
+        XCTAssertEqual(size, 2_000_100, "the original got everything")
+        XCTAssertEqual(received.value, 0, "the sink was held all the while")
+        gate.signal()
         XCTAssertTrue(eventually(timeout: 10) { received.value > 0 })
-        XCTAssertLessThanOrEqual(received.value, 20_000)
+        XCTAssertLessThanOrEqual(received.value, 20_001)
     }
 
     func testALineLongerThanTheLimitIsCut() throws {

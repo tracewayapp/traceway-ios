@@ -8,45 +8,35 @@
 # The lists of the earlier branches went with them: their tests are on main
 # now, and the commits they named were squashed into it.
 #
-# Not listed, though they are red on main too: the tests that end main's test
-# process (NonFiniteGeometryTests trap, MetricKitDeepStackTests overflow the
-# stack), those written against this branch's API (MainThreadWaitTests, the
-# clocked OutboxTests, ConfigRefreshFloorTests) and those that need UIKit or
-# Darwin.
+# Not listed, though they are red on main too: the tests that need UIKit or
+# Darwin (the commit "Tests: what the Simulator has to show…" holds them;
+# they are run on the Simulator against that commit, before their fixes),
+# and those of files that cannot be read (UnreadableFilesTests,
+# AppExitsClientTests.testAStartThatCannotReadItsFilesLeavesThemForOneThatCan):
+# chmod 000 stands in for a locked device, and they are skipped for root,
+# which this job runs as. The tests that lost their wall-clock bounds are
+# green on main, or are written against this branch's API
+# (TracewayClient.waitLimit).
 
-# A read of 300 ms was followed by the next capture a second later.
-file HEAD Tests/TracewayTests/TimeBankOverdrawTests.swift
-test TimeBankOverdrawTests.testAReadLongerThanTheBudgetIsPaidBackBeforeTheNextCapture
-test TimeBankOverdrawTests.testASettleWaitsForAnOverdrawToo
-test TimeBankOverdrawTests.testSlowReadsKeepToAHundredMillisecondsASecond
-test TimeBankOverdrawTests.testTheBankCarriesWhatAReadOverdrew
+# The wall clock set back: the pacer waited, frames and touch moves were
+# dropped and a capture's flush refused until the clock had caught up.
+file HEAD Tests/TracewayTests/ClockStepBackTests.swift
+test ClockStepBackTests.testThePacerCapturesAtTheNextTickAfterTheClockWasSetBack
+test ClockStepBackTests.testSettleAndTypingDoNotWaitForTheClockToCatchUp
+test ClockStepBackTests.testTheRecorderKeepsFramesReadAfterTheClockWasSetBack
+test ClockStepBackTests.testTouchesAfterTheClockWasSetBackAreRecorded
+test ClockStepBackTests.testACaptureFlushAfterTheClockWasSetBackUploadsItsWindow
 
-# A screen at rest uploaded a segment every window while streaming.
-file HEAD Tests/TracewayTests/StillScreenStreamTests.swift
-test StillScreenStreamTests.testAStillScreenUploadsItsFirstSegmentOnly
-test StillScreenStreamTests.testAChangeAfterAStillScreenUploadsOneSegmentThatPlaysAlone
-test StillScreenStreamTests.testATouchOnAStillScreenIsUploaded
+# shutdown() dropped an exception captured just before it, and a streaming
+# session's replay since its last segment.
+file HEAD Tests/TracewayTests/AppExitsClientTests.swift
+test AppExitsClientTests.testAnExceptionCapturedJustBeforeAShutdownIsRecorded
+file HEAD Tests/TracewayTests/ShutdownCaptureTests.swift
+test ShutdownCaptureTests.testAShutdownUploadsWhatAStreamingSessionRecordedSinceItsLastSegment
 
-# Every drain posted a failing batch again, and a throttled export was
-# tried three times at once. (The file waits with a helper of the test
-# support.)
-file HEAD Tests/TracewayTests/HTTPTestSupport.swift
-file HEAD Tests/TracewayTests/OutboxBackoffTests.swift
-test OutboxBackoffTests.testADrainAskedForWhileBackingOffSendsNothing
-test OutboxBackoffTests.testAThrottledLiveExportIsNotRetriedAtOnce
-
-# Config polls in a loop.
-file HEAD Tests/TracewayTests/OpampPollFloorTests.swift
-test OpampPollFloorTests.testAServerThatAlwaysAsksForTheFullStateIsNotPolledInALoop
-test OpampPollFloorTests.testAConfigThatChangesInEveryAnswerIsNotPolledInALoop
-
-# A small maxBufferFrames made streamed segments a fraction of a second.
-file HEAD Tests/TracewayTests/StreamSegmentLengthTests.swift
-test StreamSegmentLengthTests.testASmallFrameBufferDoesNotShortenStreamedSegmentsBelowFiveSeconds
-
-# The hang watchdog ticked among the metrics timers, and a stall told after
-# its probe ran left a hang behind.
-file HEAD Tests/TracewayTests/WatchdogQueueTests.swift
-test WatchdogQueueTests.testTheHangWatchdogTicksOnTheSchedulersWatchdogTimer
-file HEAD Tests/TracewayTests/AppHangTests.swift
-test AppHangTests.testAStallToldAfterItsProbeRanLeavesNoHangBehind
+# A session outside the replay sample uploaded a segment after a streamed
+# one: in the controller, and in TracewayReplay in React Native's order.
+file HEAD Tests/TracewayTests/ReplayControllerTests.swift
+test ReplayControllerTests.testASessionOutsideTheSampleUploadsNothingAfterAStreamedOne
+file HEAD Tests/TracewayTests/TracewayReplayTests.swift
+test TracewayReplayTests.testASessionOutsideTheSampleUploadsNothingAfterAStreamedOne

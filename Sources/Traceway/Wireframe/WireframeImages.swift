@@ -1,4 +1,5 @@
 import Foundation
+import TracewaySignalSupport
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -264,6 +265,10 @@ final class WireframeImages {
             let encoded = WireframeImages.encoded(image, size: size, hasAlpha: hasAlpha, opaque: opaque, clear: clear)
             DispatchQueue.main.async {
                 self?.pendingEncodes -= 1
+                // The frame that first showed the picture drew a placeholder,
+                // and there is room for one more encode now: the screen is
+                // read again, though nothing on it changed.
+                tw_mark_screen_changed()
                 guard let encoded = encoded, !picture.evicted else { return }
                 if let budget = self?.budget, !budget.admitImage(bytes: encoded.data.count) { return }
                 picture.css = WireframeImageEncoding.rule(cls: cls, mime: encoded.mime, data: encoded.data)

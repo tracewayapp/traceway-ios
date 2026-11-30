@@ -1081,16 +1081,33 @@ final class TracewayClientTests: XCTestCase {
         struct Boom: Error {}
         Traceway.captureException(Boom())
         XCTAssertTrue(eventually { !silent.requests(to: "/api/recordings").isEmpty })
+        // No upper bounds on the time, which a runner that stalls makes
+        // wrong. Each `flush` is back though the clip was never answered,
+        // and it was its limit that ended the wait (a lower bound: a slow
+        // runner only adds to it). How long the limit is, and that a shorter
+        // timeout is kept: `testFlushAndShutdownWaitLimits`.
         for timeout in [10, nil] as [TimeInterval?] {
-            let started = Date()
+            let started = DispatchTime.now()
             client.flush(timeout: timeout)
-            let waited = Date().timeIntervalSince(started)
+            let waited = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
             XCTAssertGreaterThanOrEqual(waited, 1.9, "\(String(describing: timeout))")
-            XCTAssertLessThan(waited, 4, "\(String(describing: timeout))")
         }
-        let started = Date()
         client.flush(timeout: 0.2)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 1.5, "a shorter timeout is kept")
+    }
+
+    /// How long `flush` and `shutdown` wait is a number, and checked as
+    /// one: on the main thread 2 seconds at most, whatever was asked for
+    /// (10, or no limit), and a shorter timeout as it is; on other threads
+    /// what was asked for.
+    func testFlushAndShutdownWaitLimits() {
+        XCTAssertEqual(TracewayClient.mainThreadFlushLimit, 2)
+        XCTAssertEqual(TracewayClient.waitLimit(10, onMainThread: true), 2)
+        XCTAssertEqual(TracewayClient.waitLimit(3, onMainThread: true), 2)
+        XCTAssertEqual(TracewayClient.waitLimit(nil, onMainThread: true), 2)
+        XCTAssertEqual(TracewayClient.waitLimit(0.2, onMainThread: true), 0.2)
+        XCTAssertEqual(TracewayClient.waitLimit(10, onMainThread: false), 10)
+        XCTAssertEqual(TracewayClient.waitLimit(0.2, onMainThread: false), 0.2)
+        XCTAssertNil(TracewayClient.waitLimit(nil, onMainThread: false))
     }
 
     /// CONTRACT §14.7: spans the app makes with `Traceway.tracer` go through

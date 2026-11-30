@@ -72,7 +72,11 @@ this release.
   missing token, no dSYM or a failed upload with its HTTP status;
   `TRACEWAY_UPLOAD_DEBUG=YES` uploads Debug builds; `TRACEWAY_URL` is read by
   the same rules (Traceway Cloud when unset). The README walks through the
-  build phase, User Script Sandboxing and Debug dSYMs.
+  build phase, User Script Sandboxing and Debug dSYMs. A server that accepts
+  the upload and never answers no longer holds the build phase up for good:
+  15 s to connect, an upload that stands still for 60 s is over (as in the
+  Android Gradle plugin), 10 minutes a file at most, and once the server did
+  not answer the build's other dSYMs are left with a warning.
 - `TracewayOptions`: `reportHangsInDebug` comes after `appHangThresholdMs`, in
   Android's order.
 - Route templates are written `/orders/:id` in every doc, as on the other
@@ -93,8 +97,16 @@ this release.
   breadcrumbs the earlier run left on disk are still sent with them.
 - **Replay privacy**: a SwiftUI `.tracewayMask()` covers its content where an
   animation shows it (a push, a pop, a sheet), not only where it ends up;
+  masked SwiftUI text stays masked while it moves (its words are read once a
+  second with the frame they had then, the mask is where it is now: text
+  that scrolled, or whose screen was popped, was recorded unmasked for up to
+  a second while an assistive technology made it readable); a window of
+  more than 6,000 views, where the search for SwiftUI mask markers gives up,
+  is recorded masked as a whole instead of unmasked where a marker was not
+  reached;
   touches on the system keyboard are recorded neither in the replay nor as
-  taps; and when remote settings turn `replay.maskAllInputs` back on or make
+  taps, and touches in a window the replay does not show (the app's other
+  scene on an iPad) are no longer drawn over the one it shows; and when remote settings turn `replay.maskAllInputs` back on or make
   `replay.images` stricter, the frames recorded before and the clips made of
   them that have not been sent are dropped, and the screen is captured again
   at once.
@@ -162,6 +174,12 @@ this release.
   `metrics.sampleRate`, `metrics.flushSeconds` and `limits.metrics` apply.
   `TracewayTelemetry` gains a `metrics` endpoint; standalone needs a `url` or
   all three endpoints, and a blank `url` counts as unset.
+- **The SDK's own uploads leave nothing in the network instrumentation**:
+  opentelemetry-swift's URLSession instrumentation keeps the request of
+  every task until a delegate of its session hears the task is over, and the
+  SDK's session had none: every batch, replay segment and config poll stayed
+  there, body and all, for the life of the process (iOS 16 and later now let
+  go of them; before iOS 16 the instrumentation has no such callback).
 - **Network**: URLSession requests are client spans from the official
   `URLSessionInstrumentation` (stable HTTP semantic conventions);
   `propagateTraceHeaderUrls` adds W3C `traceparent` headers.
@@ -278,7 +296,9 @@ this release.
 - **Replay turned off and on again**: a recorder stopped while a capture it
   had asked for waited for the main thread (the replay turned off by session
   sampling or a remote setting) captured only at its start once it was turned
-  on again. Stopping now hands that capture back to the pacer.
+  on again. Stopping now hands that capture back to the pacer, also the one
+  a tick asks for between a stop and a start made from another thread (as the
+  SDK makes them) while the main thread is busy.
 - **Replay pictures on scrolling screens.** A clip carries the picture and
   glyph rules of what it shows instead of every rule still lingering from
   the last 30 seconds, and a streamed segment that would pass its 128 KiB of
@@ -375,6 +395,15 @@ this release.
   descriptor first and never holding the writer up. The remote
   `signals.console` mode, `minSeverity` and `sampleRate` apply as to
   `Traceway.log`.
+- **An animation added to a layer by hand** (`layer.add(_:forKey:)`: a shake,
+  a pulse) is captured when it starts; nothing told the recorder of it,
+  since no property changes. A layer property changed with actions disabled
+  (`CATransaction.setDisableActions(true)`) still tells nothing: the README
+  says so.
+- **Replay pictures on a screen at rest**: a picture that finished encoding
+  asks for the capture that draws it. A screen that did not change after it
+  appeared kept its gray placeholders until the next touch, and its fifth
+  and later pictures were not even encoded until then.
 - **Replay images are smaller** (new in 2.1.0): one pixel per point; opaque pictures
   JPEG at 0.45 up to 384 px a side, see-through ones always PNG (never a JPEG,
   which replayed them as a black or white box) up to 192 px; at most 48 KiB
@@ -405,16 +434,49 @@ this release.
   full snapshot. The app going to the background from a screen at rest
   uploads the segment that shows it away: it uploaded nothing, and a replay
   never showed that the app had left.
-  A segment is 5 to 10 seconds whatever `maxBufferFrames` is.
+  A segment is 5 to 10 seconds whatever `maxBufferFrames` is, in
+  `TracewayReplay` too (it was down to 200 ms there).
 - **The main thread's time bank carries an overdraw**: a walk that takes
   longer than 100 ms is paid back before the next one (a 300 ms walk is
   followed by none for three seconds).
+- **The clock set back**: when the device's clock is set back while the app
+  runs (by the user, or a time sync), the replay goes on from the new time:
+  captures keep their pace, frames and touches are kept, and a capture's clip
+  is cut. All of it waited until the clock had caught up with where it was,
+  ten minutes for a clock set back by ten. (A step of less than ten seconds
+  still costs the frames read until it has passed.)
+- **A second trip to the background** while the flush of the first still
+  runs has a background task of its own. It shared the first one's, which
+  ended with the first flush: the second flush was suspended half way and
+  went on at the next foreground.
+- **`shutdown()` sends what was on its way**: an exception captured just
+  before it (it waited for the read of the unified log, and found the SDK
+  stopped when the read was done or half a second had passed), and what a
+  streaming session recorded since its last replay segment, as
+  `TracewayReplay.stop` does.
+- **A start while the device is locked**: when the system starts the app in
+  the background and its files cannot be read (Data Protection, or the first
+  start after a restart before the device was unlocked), what the last run
+  left stays for a start that can read it: its crash and hang records, its
+  queued batches and its buffer were deleted unread. The installation's state
+  is not replaced by a new one either (a new installation id, with the cached
+  config, the stored session and the exit ledger gone): that run keeps its
+  state in memory and counts no `app.user`. A file that still cannot be read a
+  week after it was written is given up.
+- **A session outside the replay sample uploads no segment** when it
+  follows a streamed one. It did for the moment between its start and its
+  own settings: one segment with a full snapshot, in the client and in
+  `TracewayReplay` when the session is named before its settings are
+  applied, as the React Native SDK does.
 - **Crash safety**: coordinates and sizes that are not finite (a view under a
   transform that cannot be inverted) no longer trap; a MetricKit crash with a
   stack of hundreds of frames is read without recursion (it overflowed the
   queue's stack, and past about 250 frames the payload was dropped); a tap's
-  hit test is made with the tap's event, never nil; a hang that ended just
-  as it was noticed no longer comes back as a fatal hang at the next start.
+  hit test is made with the tap's event, never nil, also for
+  `TracewayReplay.onTap` (the React Native SDK's taps), where an app view
+  whose `hitTest(_:with:)` unwraps its event still trapped; a hang that ended
+  just as it was noticed no longer comes back as a fatal hang at the next
+  start.
 
 ## 0.1.0
 

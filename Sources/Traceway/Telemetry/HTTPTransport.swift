@@ -50,11 +50,25 @@ protocol HTTPTransport: AnyObject {
 /// marked so the SDK's network instrumentation leaves these requests out.
 /// The session is made at the first request (on the SDK's queue), not when
 /// the SDK starts on the app's main thread.
+///
+/// It has a delegate, for the network instrumentation's sake
+/// (opentelemetry-swift): that keeps the request of every task that
+/// resumes, also of those it makes no span of, until a delegate of the
+/// task's session is told the task is over, which it hears through the
+/// metrics callback it puts into the delegate's class. In a session
+/// without a delegate nobody is told, and every upload of the SDK left its
+/// request there, body and all, for the life of the process.
 final class URLSessionTransport: HTTPTransport {
     static let shared = URLSessionTransport()
 
     private let lock = NSLock()
     private var made: URLSession?
+    /// Tests: the protocol classes that answer in place of the network.
+    private let protocolClasses: [AnyClass]?
+
+    init(protocolClasses: [AnyClass]? = nil) {
+        self.protocolClasses = protocolClasses
+    }
 
     var session: URLSession {
         lock.lock(); defer { lock.unlock() }
@@ -64,7 +78,8 @@ final class URLSessionTransport: HTTPTransport {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 30
-        let session = URLSession(configuration: configuration)
+        if let protocolClasses = protocolClasses { configuration.protocolClasses = protocolClasses }
+        let session = URLSession(configuration: configuration, delegate: TaskEnds(), delegateQueue: nil)
         made = session
         return session
     }
@@ -99,6 +114,13 @@ final class URLSessionTransport: HTTPTransport {
         }
         task.resume()
     }
+}
+
+/// The delegate of the SDK's session: it is told when a task's metrics are
+/// collected, which is all it is there for (see `URLSessionTransport`). The
+/// requests are answered in their completion handlers, as before.
+private final class TaskEnds: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {}
 }
 
 /// The name and version the SDK reports itself as.

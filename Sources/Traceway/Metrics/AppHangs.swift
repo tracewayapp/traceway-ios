@@ -210,14 +210,26 @@ final class AppHangMonitor {
     }
 
     /// The hang a process that died during it left in `directory`; the
-    /// file is removed first, so a bad one never comes back.
+    /// file is removed once it was read and before it is parsed, so a bad
+    /// one never comes back. One that cannot be read now (the device is
+    /// locked) is left for a start that can (`LeftFile`).
     static func takeFatal(directory: URL?) -> AppHangReport? {
         guard let target = directory?.appendingPathComponent(fileName),
               FileManager.default.fileExists(atPath: target.path)
         else { return nil }
-        let data = try? Data(contentsOf: target)
+        guard let data = try? Data(contentsOf: target) else {
+            if !LeftFile.waitsForALaterStart(target) { try? FileManager.default.removeItem(at: target) }
+            return nil
+        }
         try? FileManager.default.removeItem(at: target)
-        guard let data = data, let json = try? JSON.parse(data) else { return nil }
+        guard let json = try? JSON.parse(data) else { return nil }
         return AppHangReport.decode(json)
+    }
+
+    /// Whether `takeFatal` left a hang in `directory` that it could not
+    /// read: this run's hangs must not be written over it.
+    static func leftFatal(directory: URL?) -> Bool {
+        guard let target = directory?.appendingPathComponent(fileName) else { return false }
+        return FileManager.default.fileExists(atPath: target.path)
     }
 }

@@ -41,6 +41,10 @@ final class ReplayController {
     /// session did): its next segment is uploaded whether or not anything
     /// was recorded in its window.
     private var opensStream = false
+    /// The session began while the one before it streamed, and nothing of
+    /// it has been uploaded: it has that session's mode until `apply` says
+    /// what its own is.
+    private var inheritedStream = false
     /// Counts `discardRecorded` calls: a clip asked for before the last one
     /// is dropped when it has been assembled.
     private var discards = 0
@@ -79,10 +83,20 @@ final class ReplayController {
         let effective: Mode = requested == .stream && !sessionSampled ? .buffer : requested
         let previous = mode
         if previous == .stream, effective != .stream {
-            // What was recorded since the last segment still belongs to the
-            // session that was streaming.
-            cutSegment()
+            if inheritedStream, !sessionSampled {
+                // The session is outside the replay sample and streamed only
+                // for the moment between its start and this call, with the
+                // mode of the session before it: nothing of it is uploaded,
+                // and it buffers as if it had begun that way.
+                sessionCursor = nil
+                opensStream = false
+            } else {
+                // What was recorded since the last segment still belongs to
+                // the session that was streaming.
+                cutSegment()
+            }
         }
+        if effective != .stream { inheritedStream = false }
         mode = effective
         if effective == .stream, previous != .stream {
             let nowMs = now()
@@ -95,6 +109,7 @@ final class ReplayController {
                 sessionCursor = nowMs
                 opensStream = true
             }
+            inheritedStream = false
         }
         sync()
     }
@@ -158,7 +173,10 @@ final class ReplayController {
         let session = sessionId()
         if session == nil, !hasException { return false }
         var from = since
-        if session != nil, let cursor = sessionCursor, cursor > from { from = cursor }
+        // (A cursor later than now: the wall clock was set back since. The
+        // window is the lookback then, not empty until the clock has caught
+        // up.)
+        if session != nil, let cursor = sessionCursor, cursor > from, cursor <= until { from = cursor }
         var clipped = false
         if hasException, from != since {
             // Part of the window already went up with the session: the
@@ -202,6 +220,7 @@ final class ReplayController {
         // what it shows was uploaded already.
         guard opensStream || source.hasActivity(sinceMs: since, untilMs: until) else { return }
         opensStream = false
+        if session == nil { inheritedStream = false }
         encodeSegments(sinceMs: since, untilMs: until, session: id)
     }
 
@@ -264,6 +283,7 @@ final class ReplayController {
     func onSessionStart() {
         sessionCursor = mode == .stream ? now() : nil
         opensStream = mode == .stream
+        inheritedStream = mode == .stream
         source?.resetCaptureStats()
     }
 
