@@ -685,11 +685,15 @@ bitmap the view shows, downscaled to its displayed size (one pixel per
 point): an opaque picture as JPEG at quality 0.45, at most 384 pixels a
 side; one with see-through pixels always as PNG (a JPEG would replay it as a
 black or white box), at most 192 pixels a side; at most 48 KiB each (else
-tried once at half size, then dropped). A session encodes at most 4 MiB of
-pictures; past that, new ones stay placeholders. That is not a cap on what
-is uploaded: a picture is counted once, when it is encoded, and is sent
-again in every clip and segment that shows it, within the 128 KiB a clip
-allows and the 50 MiB a session uploads. A capture holds up
+tried once at half size, then dropped). A session sends at most 4 MiB of
+pictures; past that, new ones stay placeholders. What counts are the
+pictures that leave the device: a picture is counted once per session, the
+first time a clip or segment that carries it is taken for upload, and not
+when it is encoded, so a session that only buffers still has its whole
+allowance when an error uploads a clip. It is not a cap on the bytes
+uploaded: a counted picture is sent again in every clip and segment that
+shows it, within the 128 KiB a clip allows and the 50 MiB a session
+uploads. A capture holds up
 to 128 pictures; a new one past that replaces the one shown longest ago. A picture
 seen for the first time is encoded off the main thread: the frame that first
 shows it has the placeholder, a later one the picture. Cells showing the same

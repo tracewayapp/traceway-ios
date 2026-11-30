@@ -1,5 +1,14 @@
 import Foundation
 
+/// A picture a clip carries, as the session's image allowance counts it
+/// (`CollectionBudget`).
+struct ClipPicture: Equatable {
+    /// Names the picture: the same picture in two clips has the same key.
+    let key: String
+    /// Its encoded bytes (the JPEG or PNG, not its data URL).
+    let bytes: Int
+}
+
 /// One screen-recording clip a recorder hands the replay controller: the
 /// rrweb events of a wireframe recording, each a JSON object with `type`,
 /// `data` and `timestamp`. The controller wraps it in a `RecordingSegment`
@@ -13,17 +22,26 @@ struct SessionRecordingPayload {
     let endedAtMs: Int64?
     /// The recorder's size estimate, or the measured size of the emitted layout.
     let approxBytes: Int
+    /// The pictures the events carry that the recorder holds in the
+    /// session's image allowance: counted when the clip is admitted for
+    /// upload. None when the clip was reduced to its layout.
+    let pictures: [ClipPicture]
 
-    init(clipId: String, events: [JSON], startedAtMs: Int64?, endedAtMs: Int64?, approxBytes: Int? = nil) {
+    init(
+        clipId: String, events: [JSON], startedAtMs: Int64?, endedAtMs: Int64?, approxBytes: Int? = nil,
+        pictures: [ClipPicture] = []
+    ) {
         self.clipId = clipId
         self.startedAtMs = startedAtMs
         self.endedAtMs = endedAtMs
         if let layout = WireframeRasterBudget.layoutOnlyIfNeeded(events) {
             self.events = layout
             self.approxBytes = JSON.array(layout).encoded().utf8.count
+            self.pictures = []
         } else {
             self.events = events
             self.approxBytes = approxBytes ?? JSON.array(events).encoded().utf8.count
+            self.pictures = pictures
         }
     }
 }
@@ -63,6 +81,14 @@ protocol ReplaySource: AnyObject {
     /// inverted (`sinceMs` at or after its end).
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload?
 
+    /// The same clip for an upload that counts against the replay budget
+    /// of `session`: a source that inlines pictures holds the ones the clip
+    /// carries in that session's image allowance and leaves out those that
+    /// do not fit it (`SessionRecordingPayload.pictures`).
+    func captureRecording(
+        clipId: String, sinceMs: Int64?, untilMs: Int64?, countedFor session: String?
+    ) -> SessionRecordingPayload?
+
     /// Where the session's frames from `sinceMs` to `untilMs` have to be
     /// cut into segments of their own, so that each keeps its pictures
     /// within the 128 KiB of data URLs a segment allows
@@ -79,6 +105,12 @@ protocol ReplaySource: AnyObject {
 }
 
 extension ReplaySource {
+    func captureRecording(
+        clipId: String, sinceMs: Int64?, untilMs: Int64?, countedFor session: String?
+    ) -> SessionRecordingPayload? {
+        captureRecording(clipId: clipId, sinceMs: sinceMs, untilMs: untilMs)
+    }
+
     func hasActivity(sinceMs: Int64, untilMs: Int64) -> Bool { hasFrames(sinceMs: sinceMs, untilMs: untilMs) }
     @discardableResult
     func appLeft() -> Bool { false }

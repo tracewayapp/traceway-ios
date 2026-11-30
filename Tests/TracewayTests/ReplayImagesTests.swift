@@ -129,18 +129,37 @@ final class ReplayImagesTests: XCTestCase {
         XCTAssertEqual(css(.bottomRight), "background-size:50px 20px;background-position:50px 80px;")
     }
 
+    /// The allowance counts a picture's encoded bytes, read back from the
+    /// rule it became.
+    func testAPicturesEncodedSizeIsReadFromItsRule() {
+        for count in [1, 2, 3, 4, 100, 6 * 1024, 30 * 1024 + 1] {
+            for mime in ["image/jpeg", "image/png"] {
+                let rule = WireframeImageEncoding.rule(cls: "p1", mime: mime, data: Data(repeating: 7, count: count))
+                XCTAssertEqual(WireframeRasterBudget.pictureBytes(in: rule), count, "\(count) bytes of \(mime)")
+            }
+        }
+        XCTAssertEqual(WireframeRasterBudget.pictureBytes(in: ".t{white-space:pre-wrap}"), 0)
+        XCTAssertEqual(WireframeRasterBudget.pictureBytes(in: ""), 0)
+    }
+
     // MARK: - Allowance
 
     func testTheImageAllowanceIsPerSessionAndKeptWithTheReplayBudget() throws {
         let dir = temporaryDirectory()
         var store = StateStore(directory: dir, destination: "d")
         var budget = CollectionBudget(maxImageBytes: 100, store: store)
-        XCTAssertFalse(budget.admitImage(bytes: 10), "nothing is counted without a session")
+        XCTAssertFalse(budget.admitImage(bytes: 10), "no pictures without a session")
         budget.use("s1")
+        // Encoding counts nothing; a picture is counted when a segment
+        // that carries it is admitted for upload.
         XCTAssertTrue(budget.admitImage(bytes: 60))
-        XCTAssertFalse(budget.admitImage(bytes: 50), "past the allowance pictures stay placeholders")
-        XCTAssertTrue(budget.admitImage(bytes: 40))
-        XCTAssertTrue(budget.admit("s1", bytes: 500, events: 3))
+        XCTAssertTrue(budget.admitImage(bytes: 50))
+        XCTAssertEqual(budget.snapshot("s1")["traceway.replay.image_bytes"], 0)
+        let sent = [ClipPicture(key: "a", bytes: 60), ClipPicture(key: "b", bytes: 40)]
+        for picture in sent { XCTAssertTrue(budget.holdImage("s1", picture)) }
+        XCTAssertFalse(budget.holdImage("s1", ClipPicture(key: "c", bytes: 50)),
+                       "past the allowance pictures stay placeholders")
+        XCTAssertTrue(budget.admit("s1", bytes: 500, events: 3, pictures: sent))
         XCTAssertEqual(budget.snapshot("s1")["traceway.replay.image_bytes"], 100)
         XCTAssertEqual(budget.snapshot("s1")["traceway.collection.events"], 3)
         store.flush()
@@ -152,6 +171,8 @@ final class ReplayImagesTests: XCTestCase {
         budget.use("s1")
         XCTAssertEqual(budget.currentSession, "s1")
         XCTAssertFalse(budget.admitImage(bytes: 1))
+        XCTAssertFalse(budget.hasImageAllowance, "no new picture is encoded")
+        XCTAssertEqual(budget.snapshot("s1")["traceway.replay.image_bytes"], 100)
         XCTAssertEqual(budget.snapshot("s1")["traceway.collection.bytes"], 500)
 
         budget.use("s2")

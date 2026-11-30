@@ -121,6 +121,18 @@ this release.
   unified log when the signal comes back on.
 - Stopping the `captureStdout` tee leaves a descriptor the app has redirected
   itself since as the app set it.
+- **The 4 MiB of replay pictures a session has count the pictures that leave
+  the device.** A picture was counted when it was encoded: a session that
+  buffers (nothing uploaded until an error) spent its allowance on pictures
+  that were never sent, the clip of a later error then had placeholders
+  only, and `traceway.replay.image_bytes` reported bytes that were not
+  uploaded. A picture is now counted once per session, the first time a
+  clip or segment that carries it is taken for upload; a clip that is
+  dropped or that the session's budget turns away counts none. A clip
+  carries a picture that is not counted yet only while it fits what is
+  left, new pictures are encoded only while something is left, and
+  `traceway.replay.image_bytes` is the bytes counted. A streaming session
+  sends the same pictures and reports the same bytes as before.
 - **`propagateTraceHeaderUrls`: an entry that names a host matches that host
   only.** `https://api.example.com` was a plain prefix, so requests to
   `https://api.example.com.other.net/` and

@@ -44,6 +44,19 @@ enum WireframeRasterBudget {
         }
     }
 
+    /// The encoded bytes of the picture a rule draws: what the base64 text
+    /// of its data URL decodes to, which is what the session's image
+    /// allowance counts. Zero for a rule without one.
+    static func pictureBytes(in css: String) -> Int {
+        guard let marker = css.range(of: ";base64,"),
+              let end = css[marker.upperBound...].firstIndex(of: ")")
+        else { return 0 }
+        let text = css[marker.upperBound..<end].utf8
+        var padding = 0
+        for byte in text.suffix(2) where byte == UInt8(ascii: "=") { padding += 1 }
+        return max(0, text.count / 4 * 3 - padding)
+    }
+
     /// Data URL bytes as they appear in the uncompressed recording, including
     /// the media type, base64 prefix and padding. The SDK generates unquoted
     /// JPEG and PNG URLs; their ASCII bytes are unchanged by JSON encoding.
@@ -131,10 +144,13 @@ struct ClipRasters {
     private(set) var bytes = 0
 
     /// `fresh`: the frame is a full snapshot, which carries its rules again.
-    func step(_ screen: VNode, _ rasters: FrameRasters, fresh: Bool) -> Step {
+    /// `without`: the style nodes of pictures the clip leaves out; the nodes
+    /// that show them draw the placeholder.
+    func step(_ screen: VNode, _ rasters: FrameRasters, fresh: Bool, without: Set<Int> = []) -> Step {
         var next: [Int: String] = [:]
         var added = 0
-        for (id, style) in rasters.styles where rasters.shown.contains(id) || (!fresh && included[id] != nil) {
+        for (id, style) in rasters.styles
+        where !without.contains(id) && (rasters.shown.contains(id) || (!fresh && included[id] != nil)) {
             next[id] = style.css
             if fresh || included[id] != style.css { added += style.bytes }
         }
@@ -151,4 +167,42 @@ struct ClipRasters {
 
     /// A frame without a screen: the next one is a full snapshot.
     mutating func clearScreen() { included = [:] }
+}
+
+/// The pictures of one clip against the session's image allowance. A
+/// picture a frame of the clip shows is carried when it is counted for the
+/// session already or still fits its allowance; one that does not fit is
+/// left out of the whole clip. Glyphs are not pictures: the allowance does
+/// not count them.
+struct ClipPictures {
+    private let budget: CollectionBudget?
+    private let session: String?
+    /// Style nodes that were asked about.
+    private var decided = Set<Int>()
+    /// The style nodes of the pictures left out.
+    private(set) var refused = Set<Int>()
+    /// The pictures carried, held in the allowance until the clip is
+    /// admitted or dropped.
+    private(set) var carried: [ClipPicture] = []
+
+    /// Without a budget every picture is carried and none is counted.
+    init(budget: CollectionBudget?, session: String?) {
+        self.budget = budget
+        self.session = session
+    }
+
+    /// Decides the pictures `rasters` shows that the clip has not met yet.
+    mutating func meet(_ rasters: FrameRasters) {
+        guard let budget = budget else { return }
+        for id in rasters.shown.sorted() where !decided.contains(id) {
+            guard let style = rasters.styles[id], style.css.hasPrefix(".im.") else { continue }
+            decided.insert(id)
+            let picture = ClipPicture(key: "\(id).\(style.cls)", bytes: WireframeRasterBudget.pictureBytes(in: style.css))
+            if budget.holdImage(session, picture) {
+                carried.append(picture)
+            } else {
+                refused.insert(id)
+            }
+        }
+    }
 }
