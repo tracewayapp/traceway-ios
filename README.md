@@ -3,7 +3,7 @@
 Error tracking, session context and session replay for iOS apps, built on the
 official [OpenTelemetry Swift](https://github.com/open-telemetry/opentelemetry-swift)
 SDK. Exceptions and crashes arrive with their stack traces, the breadcrumbs
-that led up to them and, with `screenCapture: true`, a wireframe replay of the
+that led up to them and, with replay on (the default), a wireframe replay of the
 last seconds on screen.
 What is collected is controlled from the Traceway dashboard over
 [OpAMP](https://opentelemetry.io/docs/specs/opamp/), per app version, user or
@@ -422,8 +422,8 @@ and on-demand captures of one user or device.
 - The `capture*` options (`captureMetrics` included), `screenCapture`,
   `replayImages` and `sessions` are **ceilings**: remote settings can lower
   what is collected but never raise it. With `captureNetwork: false` no rule
-  can turn network capture on, and without `screenCapture: true` nothing is
-  recorded. `sampleRate`, `baselineSampleRate` and `recordAllSessions` are
+  can turn network capture on, and with `screenCapture: false` no rule,
+  capture or trigger can record replay. `sampleRate`, `baselineSampleRate` and `recordAllSessions` are
   defaults a rule can change either way.
 - The last applied settings are cached, so they are in effect from the first
   moment of the next start.
@@ -620,8 +620,14 @@ its route and the screen metrics stay as they are.
 
 ## Session replay
 
+Session replay is on by default (`screenCapture` is `true`). The frames stay
+on the device until an exception uploads the last of them as its clip, or a
+capture, trigger or Data Collection rule streams the session. Recording still
+costs capture work on the device when nothing is uploaded. To turn replay off,
+so that no rule can turn it back on:
+
 ```swift
-TracewayOptions(screenCapture: true)
+TracewayOptions(screenCapture: false)
 ```
 
 ### Wireframe
@@ -812,7 +818,7 @@ TracewayReplay.stop()
   1 minute, doubling to 30 minutes, until the first upload it takes.
 - **Not together with `screenCapture`**: one recorder holds the screen per
   process, the one that started first. `start` returns false while a
-  `Traceway.initialize` client with `screenCapture` runs, and such a client
+  `Traceway.initialize` client with `screenCapture` (on by default) runs, and such a client
   started while `TracewayReplay` runs records no screen (the log says so
   once). A client without `screenCapture` and `TracewayReplay` run side by
   side.
@@ -986,7 +992,7 @@ Swift 6); `collection` must hold JSON values only.
 | `serviceName` | bundle identifier | Sent as `service.name` |
 | `environment` | — | Sent as `deployment.environment.name` |
 | `attributes` | `[:]` | Attributes attached to every record |
-| `screenCapture` | `false` | Record a wireframe replay |
+| `screenCapture` | `true` | Record a wireframe replay. A ceiling: `false` turns replay off and no rule can turn it on |
 | `replayImages` | `.always` | Most the replay may do with pictures: `.off`, `.wifi`, `.always` (see [Images](#images)) |
 | `fps` | `5` | Most wireframe captures per second (1–5; more is held to 5). The screen is captured only when it may have changed |
 | `maxBufferFrames` | `150` | Frames in the replay ring; the upper bound of every clip. A streamed segment is 5 to 10 seconds whatever it is, so with fewer than 25 frames a segment of a screen that keeps changing holds only the last of them |
@@ -1188,7 +1194,7 @@ mask anything else private with a [traceway mask](#privacy-masks).
 | URLSession requests | client spans | `network` |
 | Sessions | `session.start`, `traceway.session.update`, `session.end` | the `sessions` option (on by default; off standalone) |
 | Remote config, triggers, captures, dropped data | `traceway.config.applied`, `traceway.trigger.fired`, `traceway.capture.started`, `traceway.collection.health` | always sent |
-| The screen, with `screenCapture: true` | wireframe replay clips and segments | replay |
+| The screen, unless `screenCapture: false` | wireframe replay clips and segments | replay |
 | App start, screens, frames, hangs, crashes, sessions, users, memory, requests | `app.*` OTLP metrics (see [App performance metrics](#app-performance-metrics)) | `metrics` settings |
 
 Every record carries `session.id`; the resource carries `service.name`,
@@ -1269,6 +1275,18 @@ against the `v2` branch before 2.1.0, and it holds the connection-string rules
   provider when the app has none; make spans with `Traceway.tracer`.
 - **SwiftUI**: `.tracewayScreen(_:route:)` records `pop` when a screen comes
   back and wins over hosting controllers; `.tracewayIdentifier(_:)` names taps.
+
+## Migrating from 2.1
+
+- **Session replay is on by default**: `screenCapture` now defaults to
+  `true`, as replay does in the browser and React Native SDKs. An app that
+  left it unset now records the screen on the device (with a token;
+  standalone mode records nothing), each captured exception uploads its
+  replay clip, and replay is streamed when a capture, trigger or Data
+  Collection rule asks for it. Pass `screenCapture: false` to keep replay
+  off; no rule can turn it back on. An app that runs `TracewayReplay` next to
+  `Traceway.initialize` passes `screenCapture: false` to
+  `Traceway.initialize`, or `TracewayReplay.start` returns false.
 
 ## Migrating from 0.1.x
 

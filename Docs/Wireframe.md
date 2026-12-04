@@ -5,7 +5,7 @@ Flutter SDKs document theirs under the same headings in `docs/wireframe.md`.
 
 ## Overview
 
-With `screenCapture: true` the SDK records the screen as a wireframe: when
+With `screenCapture` on (the default) the SDK records the screen as a wireframe: when
 something on screen may have changed, at most `fps` times a second (5 by
 default, at most 5), it walks the app's windows on the main thread and turns
 what they show into an HTML document. What changes
@@ -220,7 +220,7 @@ below apply to `RCTViewComponentView` and its subclasses only.
 Whether the pictures image views show are recorded is the effective images
 policy: the lower of the remote setting `replay.images` (`off`, `wifi` or
 `always`, default `wifi`) and the option `TracewayOptions.replayImages`
-(default `.always`). Without replay (no `screenCapture`, a plan with
+(default `.always`). Without replay (`screenCapture: false`, a plan with
 `limits.replay = off`) it is `off`.
 
 - **`wifi`** means unmetered: `NWPathMonitor` reports a satisfied path that
