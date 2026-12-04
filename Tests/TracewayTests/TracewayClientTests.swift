@@ -92,7 +92,7 @@ final class TracewayClientTests: XCTestCase {
     // MARK: - Exceptions and breadcrumbs
 
     func testAnExceptionStreamsAndFlushesTheBreadcrumbsBeforeIt() throws {
-        let client = try start()
+        let client = try start(TracewayOptions(screenCapture: false))
         Traceway.log("opened cart")
         Traceway.recordAction(category: "cart", name: "add", data: ["sku": "A1"])
         Traceway.recordNavigation("/checkout")
@@ -884,6 +884,12 @@ final class TracewayClientTests: XCTestCase {
         XCTAssertEqual(try policy(TracewayOptions(screenCapture: true, collection: ["replay": ["images": "always"]])),
                        "always")
         XCTAssertEqual(try policy(TracewayOptions(screenCapture: false)), "off")
+        XCTAssertEqual(try policy(TracewayOptions()), "wifi", "replay is on by default")
+    }
+
+    func testScreenCaptureIsOnByDefault() {
+        XCTAssertTrue(TracewayOptions().screenCapture)
+        XCTAssertFalse(TracewayOptions(screenCapture: false).screenCapture)
     }
 
     // MARK: - Interactions

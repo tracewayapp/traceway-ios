@@ -84,10 +84,11 @@ public struct TracewayTap: Sendable {
 /// the state of the engine (hence `@Sendable`).
 ///
 /// Not to be combined with a `Traceway.initialize` client that has
-/// `screenCapture` on: one of the two records the screen, the one that
-/// started first. `start` returns false while such a client runs, and a
-/// client started while the engine runs records no screen (its log says so
-/// once).
+/// `screenCapture` on (the default): one of the two records the screen, the
+/// one that started first. `start` returns false while such a client runs,
+/// and a client started while the engine runs records no screen (its log
+/// says so once). An app that runs both passes `screenCapture: false` to
+/// `Traceway.initialize`.
 public enum TracewayReplay {
     /// Starts the engine. False when it could not start: the token is blank,
     /// `baseUrl` is not an HTTP(S) URL, or a Traceway client records the

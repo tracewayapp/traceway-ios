@@ -24,8 +24,10 @@ public struct TracewayOptions: @unchecked Sendable {
     /// Attributes attached to every record.
     public var attributes: [String: String]
 
-    /// Record the screen as a wireframe: the last seconds go up with an
-    /// exception, and captures can stream it.
+    /// Record the screen as a wireframe; on by default. The frames stay on
+    /// the device: the last seconds go up with an exception, and a capture,
+    /// trigger or Data Collection rule can stream them. A ceiling: `false`
+    /// turns replay off entirely, and no remote rule can turn it back on.
     public var screenCapture: Bool
     /// The most the replay may do with the pictures image views show: never
     /// (`.off`), on an unmetered connection (`.wifi`) or on any
@@ -172,7 +174,7 @@ public struct TracewayOptions: @unchecked Sendable {
         serviceName: String? = nil,
         environment: String? = nil,
         attributes: [String: String] = [:],
-        screenCapture: Bool = false,
+        screenCapture: Bool = true,
         replayImages: TracewayImagePolicy = .always,
         fps: Int = 5,
         maxBufferFrames: Int = 150,
