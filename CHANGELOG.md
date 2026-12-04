@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.0 — unreleased
+## 2.2.0 — 2026-12-04
 
 - **Session replay is on by default**: `TracewayOptions.screenCapture` now
   defaults to `true`, as replay does in the browser and React Native SDKs.
