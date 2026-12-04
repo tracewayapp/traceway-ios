@@ -311,7 +311,7 @@ final class StartTests: XCTestCase {
         let client = try XCTUnwrap(Traceway.begin(token: "tok", baseUrl: nil,
                                                   options: options(TracewayOptions(debug: true, screenCapture: true)),
                                                   overrides: overrides()))
-        XCTAssertEqual(said("started (").first, "[Traceway] started (2.1.0) for https://cloud.tracewayapp.com: "
+        XCTAssertEqual(said("started (").first, "[Traceway] started (2.2.0) for https://cloud.tracewayapp.com: "
             + "errors and messages stream; console, network, navigation, userActions and custom wait on the device "
             + "for an error or a capture (recordAllSessions: true streams them); replay on, up to 5 captures a second")
         XCTAssertTrue(Traceway.begin(token: "other", baseUrl: nil, options: options(TracewayOptions(debug: true)),
@@ -355,7 +355,7 @@ final class PackageTests: XCTestCase {
     /// IOS2-3: the version `traceway.sdk.version` reports is the
     /// CHANGELOG's newest release and the one the README installs.
     func testTheSDKVersionIsTheChangelogsNewestRelease() throws {
-        XCTAssertEqual(TracewaySDK.version, "2.1.0")
+        XCTAssertEqual(TracewaySDK.version, "2.2.0")
         let changelog = try String(contentsOf: packageFile("CHANGELOG.md"), encoding: .utf8)
         let heading = try XCTUnwrap(changelog.components(separatedBy: "\n").first { $0.hasPrefix("## ") })
         XCTAssertTrue(heading.hasPrefix("## \(TracewaySDK.version) "), heading)

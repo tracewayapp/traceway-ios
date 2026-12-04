@@ -126,7 +126,7 @@ private final class TaskEnds: NSObject, URLSessionTaskDelegate {
 /// The name and version the SDK reports itself as.
 enum TracewaySDK {
     static let name = "traceway-ios"
-    static let version = "2.1.0"
+    static let version = "2.2.0"
     static let userAgent = "\(name)/\(version)"
 }
 
