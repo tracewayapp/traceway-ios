@@ -175,10 +175,14 @@ export function samplesFile(samples, host, t0, end) {
   });
 }
 
-/** Whether the app process ended on its own before the standard ending. */
-export function crashedBeforeEnd(host, end) {
-  const gone = host.find((line) => line.gone);
-  return Boolean(gone && gone.epochMs < end - 2000);
+/** Only the exit between a recorded trigger and the replacement app
+ * becoming ready is intentional. The host samples once per second, so it
+ * can see the process disappear after the tap or kill has completed. */
+export function crashedBeforeEnd(host, end, plannedExit = null) {
+  const exits = host.filter(line => line.gone && line.epochMs < end - 2000);
+  if (!exits.length) return false;
+  return exits.length !== 1 || !plannedExit || exits[0].epochMs < plannedExit.start
+    || exits[0].epochMs >= plannedExit.ready;
 }
 
 /** The unified log (ndjson from `log show`) as plain lines. */

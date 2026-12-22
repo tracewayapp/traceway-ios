@@ -228,11 +228,26 @@ function buildRun(root, runId, planEntry, env) {
       reasons.push('relaunch-failed');
     }
   }
+  // The crash and kill journeys both restart the app within the driver.
+  // A scenario name alone is not evidence that the planned exit happened.
+  let plannedExit = null;
+  if (scenario === 'S7b' || scenario === 'S7e') {
+    const restart = driver.steps?.find(step => step.do === 'relaunch')?.startEpochMs;
+    const start = scenario === 'S7e'
+      ? driver.steps?.find(step => step.do === 'kill')?.startEpochMs
+      : readJson(join(src, 'actions.json'), [])?.find(action =>
+        action.do === 'tap' && action.id === 'fm-diag-unhandled')?.epochMs;
+    const ready = markers.find(m => m.name === 'FM_READY' && m.epochMs >= restart && m.epochMs <= end);
+    if (!ready || !Number.isFinite(start) || !Number.isFinite(restart) || start >= restart) {
+      reasons.push('relaunch-failed');
+    } else {
+      plannedExit = { start, ready: ready.epochMs };
+    }
+  }
   if (reasons.length) flags.add('invalid');
   const late = lateness(driver);
   if (late.late) flags.add('late');
-  const crashed = end ? crashedBeforeEnd(host, end) : false;
-  if (crashed && !/^S7b/.test(scenario || '')) flags.add('crashed');
+  if (end && crashedBeforeEnd(host, end, plannedExit)) flags.add('crashed');
   if (existsSync(join(src, 'retry.json'))) flags.add('retry');
   const other = host.map((h) => h.hostOtherPct).filter((v) => typeof v === 'number');
   const otherAvg = other.length ? other.reduce((a, b) => a + b, 0) / other.length : null;

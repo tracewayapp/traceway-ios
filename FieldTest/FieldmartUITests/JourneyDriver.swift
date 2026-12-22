@@ -423,6 +423,15 @@ final class JourneyDriver {
         let (vertical, horizontal) = JourneyDriver.containers(for: id)
         var drags = 0
         var now = scene()
+        // While a sheet is closing, the first snapshot can contain neither
+        // the destination nor its scroll view. Give the view the same second
+        // as a normal tap to appear before deciding which way to scroll.
+        if let container = vertical {
+            while now.ids[container] == nil, lookup(id, in: now) == nil, FMClock.nowMs() - started < 1000 {
+                Thread.sleep(forTimeInterval: 0.1)
+                now = scene()
+            }
+        }
         if let containerId = vertical, containerId != id, let containerFrame = now.ids[containerId] {
             // Drags of at most half the visible list, so no row passes unseen:
             // towards the end while the row does not exist yet (a lazy list

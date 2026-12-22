@@ -35,6 +35,38 @@ addRun('background', [], { ...expiry, homeStatus: 1 }, 120300);
 addRun('no-ready', [], expiry);
 addRun('stale-ready', [], expiry, 1000);
 
+// The sampler records a process exit on a deliberate kill as well as a crash.
+// Exercise the same files as XCUITest, including an early and a second exit.
+function addRestartRun(scenario, name, exits, { ready = true, lateMs = 0, trigger = true } = {}) {
+  const dir = join(artifacts, 'fieldtest-ios-smoke-smoke', 'runs', `ios-${scenario}-${name}`);
+  mkdirSync(dir);
+  const crash = scenario === 'S7b';
+  const steps = [
+    { i: 0, do: crash ? 'tap' : 'kill', startEpochMs: 4000, endEpochMs: 5100, lateMs: 0 },
+    { i: 1, do: 'relaunch', startEpochMs: 5500, endEpochMs: 9000, lateMs },
+  ];
+  writeFileSync(join(dir, 'driver.json'), JSON.stringify({
+    scenario, variant: 'stream-img', t0EpochMs: 1000, endEpochMs: 20000, steps, flags: [],
+  }));
+  if (crash && trigger) writeFileSync(join(dir, 'actions.json'), JSON.stringify([
+    { step: 0, do: 'tap', id: 'fm-diag-unhandled', epochMs: 4200, endEpochMs: 5000 },
+  ]));
+  const markers = [{ name: 'FM_READY', epochMs: 1000 }];
+  if (ready) markers.push({ name: 'FM_READY', epochMs: 9200 });
+  writeFileSync(join(dir, 'markers.jsonl'), markers.map(m => JSON.stringify(m)).join('\n'));
+  writeFileSync(join(dir, 'host-samples.jsonl'), exits.map((epochMs, pid) =>
+    JSON.stringify({ epochMs, pid: pid + 50, gone: true })).join('\n'));
+}
+for (const scenario of ['S7b', 'S7e']) {
+  addRestartRun(scenario, 'planned', [4500, 20400]);
+  addRestartRun(scenario, 'before', [3500]);
+  addRestartRun(scenario, 'after', [4500, 11000]);
+  addRestartRun(scenario, 'second', [4500, 6800]);
+  addRestartRun(scenario, 'unready', [4500], { ready: false });
+  addRestartRun(scenario, 'slow', [4500], { lateMs: 2200 });
+}
+addRestartRun('S7b', 'untapped', [4500], { trigger: false });
+
 // Exercise the actual marker reader and processor without an Apple simulator.
 const bin = join(scratch, 'bin');
 mkdirSync(bin);
@@ -188,6 +220,25 @@ test('the expiry launch must open the app, reach readiness and go to the backgro
     assert.ok(run.driver.reasons.includes('relaunch-failed'), key);
   }
 });
+
+for (const scenario of ['S7b', 'S7e']) {
+  test(`${scenario} allows one scheduled exit followed by a ready app`, () => {
+    const run = name => json(`runs/ios-${scenario}-${name}/run.json`);
+    assert.equal(run('planned').valid, true);
+    assert.deepEqual(run('slow').flags, ['capture-mode', 'late']);
+    assert.equal(run('slow').valid, false);
+    assert.equal(run('unready').valid, false);
+    assert.ok(run('unready').driver.reasons.includes('relaunch-failed'));
+  });
+
+  test(`${scenario} still reports unexpected exits`, () => {
+    for (const key of ['before', 'after', 'second', ...(scenario === 'S7b' ? ['untapped'] : [])]) {
+      const result = json(`runs/ios-${scenario}-${key}/run.json`);
+      assert.equal(result.valid, false, key);
+      assert.ok(result.flags.includes('crashed'), key);
+    }
+  });
+}
 
 test('a late run is invalid and flagged', () => {
   const run = json('runs/ios-S1-off2-b01-0002/run.json');
