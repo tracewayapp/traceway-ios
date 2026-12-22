@@ -140,6 +140,36 @@ final class LaunchSettingsTests: XCTestCase {
     }
 }
 
+final class FeedJumpTests: XCTestCase {
+    func testJumpToWeek101WaitsForNeighborsAndCompletesOnce() throws {
+        let jump = try XCTUnwrap(FeedJump(to: 5000, total: 10_000, pageSize: 100))
+        XCTAssertEqual(jump.target, 5000)
+        XCTAssertEqual(jump.pageStarts, [5000, 4900, 5100])
+        XCTAssertFalse(jump.loaded(5000))
+        XCTAssertFalse(jump.loaded(5100))
+        XCTAssertFalse(jump.loaded(5100))
+        XCTAssertFalse(jump.loaded(5200))
+        XCTAssertTrue(jump.loaded(4900))
+        XCTAssertFalse(jump.loaded(4900))
+    }
+
+    func testJumpClampsTargetAndOnlyWaitsForExistingPages() throws {
+        XCTAssertNil(FeedJump(to: 0, total: 0, pageSize: 100))
+        XCTAssertNil(FeedJump(to: 0, total: 100, pageSize: 0))
+        let first = try XCTUnwrap(FeedJump(to: -1, total: 205, pageSize: 100))
+        XCTAssertEqual(first.target, 0)
+        XCTAssertEqual(first.pageStarts, [0, 100])
+        let last = try XCTUnwrap(FeedJump(to: 9999, total: 205, pageSize: 100))
+        XCTAssertEqual(last.target, 204)
+        XCTAssertEqual(last.pageStarts, [200, 100])
+        XCTAssertFalse(last.loaded(100))
+        XCTAssertTrue(last.loaded(200))
+        let only = try XCTUnwrap(FeedJump(to: 2, total: 100, pageSize: 100))
+        XCTAssertEqual(only.pageStarts, [0])
+        XCTAssertTrue(only.loaded(0))
+    }
+}
+
 final class ModelTests: XCTestCase {
     private func json(_ text: String) -> JSONValue {
         try! JSONValue.parse(Data(text.utf8))

@@ -184,6 +184,28 @@ public struct HeroSlide: Equatable {
     }
 }
 
+/// A jump is ready once the target and its neighboring pages have settled.
+/// Page callbacks may arrive synchronously from cache or in any order.
+public final class FeedJump {
+    public let target: Int
+    public let pageStarts: [Int]
+    private var pending: Set<Int>
+
+    public init?(to index: Int, total: Int, pageSize: Int) {
+        guard total > 0, pageSize > 0 else { return nil }
+        target = max(0, min(index, total - 1))
+        let page = target / pageSize
+        let last = (total - 1) / pageSize
+        pageStarts = [page, page - 1, page + 1].filter { $0 >= 0 && $0 <= last }.map { $0 * pageSize }
+        pending = Set(pageStarts)
+    }
+
+    /// Returns true only for the last outstanding page. Called on the main thread.
+    public func loaded(_ start: Int) -> Bool {
+        pending.remove(start) != nil && pending.isEmpty
+    }
+}
+
 /// One row of the Feed (`02-APP-SPEC.md` §2.4).
 public struct FeedRow: Equatable, Hashable {
     public enum Kind: String {

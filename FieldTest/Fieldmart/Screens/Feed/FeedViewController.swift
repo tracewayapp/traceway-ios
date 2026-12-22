@@ -11,6 +11,7 @@ final class FeedViewController: UIViewController, UITableViewDataSource, UITable
     private let tableView = FMTableView(frame: .zero, style: .plain)
     private let refreshControl = UIRefreshControl()
     private var expanded = Set<Int>()
+    private var pendingJump: FeedJump?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -89,30 +90,42 @@ final class FeedViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     private func jump(to index: Int, position: UITableView.ScrollPosition) {
-        let target = max(0, min(store.total - 1, index))
-        store.ensure(target) { [weak self] in
-            guard let self = self else { return }
-            let path = FeedStore.indexPath(target)
-            if FeedStore.isHeader(target) || position == .top {
-                // The section's header at the top, its first rows below it.
-                let rect = FeedStore.isHeader(target)
-                    ? self.tableView.rect(forSection: path.section) : self.tableView.rectForRow(at: path)
-                let maxY = max(-self.tableView.adjustedContentInset.top,
-                               self.tableView.contentSize.height - self.tableView.bounds.height
-                                   + self.tableView.adjustedContentInset.bottom)
-                let y = min(maxY, rect.minY - self.tableView.adjustedContentInset.top
-                    - (FeedStore.isHeader(target) ? 0 : self.tableView.sectionHeaderHeight))
-                self.tableView.setContentOffset(CGPoint(x: 0, y: y), animated: false)
-            } else {
-                self.tableView.scrollToRow(at: path, at: position, animated: false)
+        guard let jump = FeedJump(to: index, total: store.total, pageSize: FeedStore.pageSize) else { return }
+        pendingJump = jump
+        for start in jump.pageStarts {
+            store.ensure(start) { [weak self] in
+                guard let self = self, self.pendingJump === jump, jump.loaded(start) else { return }
+                // Let the page updates finish measuring rows before positioning the table.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, self.pendingJump === jump else { return }
+                    self.pendingJump = nil
+                    self.showRow(jump.target, position: position)
+                }
             }
-            // Rows around the target, so nothing above it changes height later.
-            self.store.ensure(target - FeedStore.pageSize)
-            self.store.ensure(target + FeedStore.pageSize)
         }
     }
 
+    private func showRow(_ index: Int, position: UITableView.ScrollPosition) {
+        let path = FeedStore.indexPath(index)
+        UIView.performWithoutAnimation {
+            tableView.layoutIfNeeded()
+            guard path.section < tableView.numberOfSections else { return }
+            if path.row < tableView.numberOfRows(inSection: path.section) {
+                tableView.scrollToRow(at: path, at: position, animated: false)
+            } else {
+                // A section containing only its header has no row to scroll to.
+                tableView.scrollRectToVisible(tableView.rectForHeader(inSection: path.section), animated: false)
+            }
+            tableView.layoutIfNeeded()
+        }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        pendingJump = nil
+    }
+
     private func refresh() {
+        pendingJump = nil
         expanded = []
         store.refresh { [weak self] in
             self?.refreshControl.endRefreshing()
