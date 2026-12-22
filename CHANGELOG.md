@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.3.0 — unreleased
+## 2.3.0 — 2026-12-22
 
 - **Replay recovery, consent & delivery**: persist segment indices before upload so immediate restarts never overwrite segment 0; enforce revocation immediately on the calling thread and recheck policy generation before posting; honor `Retry-After` delays across flushes, revocations, and exhausted retries; enforce queue byte limits on requeue; prevent post-shutdown retry uploads; validate damaged segment counters and respect session upload budgets.
 - **Session boundaries & unified logs**: preserve previous-run user attribution on recovered sessions and crashes; keep unreported sessions private across opt-in transitions; check inactivity expiry before shutdown; preserve millisecond timestamp precision in OTLP exports; keep delayed unified logs through backgrounding/restart, poll early for short streamed sessions, and share one blocked unified log read across exception timeouts.
