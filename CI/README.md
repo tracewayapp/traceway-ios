@@ -190,8 +190,9 @@ the dashboard API what the server holds after each phase: buffered
 breadcrumbs, the exception with its breadcrumbs, tap selector, request span,
 session and wireframe clip, a recording trigger from local settings, a capture
 started and cancelled from the dashboard, a remote rule built from the
-selector the server recorded, and a session that survives a kill, with the
-earlier run's crash reported and symbolicated by the server. The default synthetic
+selector the server recorded, and a session that survives a kill. The restarted
+app must recover the delayed unified log once in the original session. The
+server also receives and symbolicates the earlier run's crash. The default synthetic
 screen also checks an image-heavy clip falls back to layout and a later
 segment retains its image.
 

@@ -248,7 +248,9 @@ exception is recorded, so the lines just before it are among its
 breadcrumbs (a `captureMessage` is not a failure and does not wait for a
 read). An exception waits at most half a second for that read, and
 exceptions captured while a read runs share it; lines found later still go
-out as breadcrumbs. Each line is a console record with `log.source: oslog`, its
+out as breadcrumbs. The background flush can wait up to three seconds for
+the same read before handing off pending records and ending its background
+task. Each line is a console record with `log.source: oslog`, its
 level as severity (`debug`, `info` for info and notice, `error`, `fatal` for
 a fault) and `oslog.subsystem` / `oslog.category` when set. The system
 frameworks' entries (`com.apple.*` subsystems) and the SDK's own lines are

@@ -81,6 +81,19 @@ final class E2EScriptTests: XCTestCase {
     }
 }
 
+/// One line becomes available when the app leaves the foreground. Its
+/// read takes longer than the exception deadline, as on a busy Simulator.
+private final class BackgroundLog: OSLogEntrySource {
+    let writtenAt = Locked<Date?>(nil)
+
+    func entries(since: Date, _ visit: (CapturedLogLine) -> Void) throws {
+        guard let date = writtenAt.value, date >= since else { return }
+        Thread.sleep(forTimeInterval: 1)
+        visit(CapturedLogLine(date: date, level: .info, message: "e2e slow background log",
+                              subsystem: "com.example.shop", category: "checkout"))
+    }
+}
+
 /// The phases, in the order the harness expects them.
 final class E2EScript {
     let dsn: String
@@ -151,7 +164,8 @@ final class E2EScript {
         )
     }
 
-    private func start(_ options: TracewayOptions, dsn: String?) throws -> TracewayClient {
+    private func start(_ options: TracewayOptions, dsn: String?,
+                       osLog: OSLogEntrySource? = nil) throws -> TracewayClient {
         let replay: ReplaySource = gallery ?? syntheticScreen
         // TRACEWAY_E2E_DSN keeps the 2.0 form: token@http://host.
         let parsed = try dsn.map(parseConnectionString)
@@ -167,7 +181,8 @@ final class E2EScript {
                     "device.form_factor": "phone", "screen.resolution": "1206x2622", "screen.density": "3",
                 ],
                 opampMinPollIntervalMs: 1000,
-                replaySource: replay
+                replaySource: replay,
+                osLogSource: osLog
             )
         )
     }
@@ -210,7 +225,9 @@ final class E2EScript {
     /// from the dashboard, remote rules, app-defined metrics; then the
     /// buffer is saved and the app is killed.
     func main() throws {
-        let client = try start(options(collection: ["triggers": [E2EScript.journeyTrigger.anyValue]]), dsn: dsn)
+        let log = BackgroundLog()
+        let client = try start(options(collection: ["triggers": [E2EScript.journeyTrigger.anyValue]]),
+                               dsn: dsn, osLog: log)
         Traceway.setAttribute("user.id", "e2e-user")
         phase("start", ["instance": client.instanceId, "session": client.currentSessionId ?? ""], wait: false)
         Traceway.flush(timeout: 10)
@@ -278,9 +295,10 @@ final class E2EScript {
         // 6. Going to the background saves the buffer; the app is then
         // killed without uploading it.
         Traceway.log("e2e before kill")
+        log.writtenAt.value = Date()
         let saved = DispatchSemaphore(value: 0)
         client.appPaused { saved.signal() }
-        _ = saved.wait(timeout: .now() + 10)
+        XCTAssertEqual(saved.wait(timeout: .now() + 10), .success)
         client.killForTesting()
         phase("killed", ["session": client.currentSessionId ?? ""], wait: false)
     }

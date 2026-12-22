@@ -542,6 +542,57 @@ final class AppExitsClientTests: XCTestCase {
         XCTAssertEqual(lines("oslog").map { $0.body }, [.string("logged after")])
     }
 
+    /// Ending the background task lets iOS suspend the app. A slow read
+    /// should reach the exporter before that task ends, even when a pending
+    /// exception has already reached its shorter deadline.
+    func testPauseFlushesSlowUnifiedLogBeforeReleasingTheBackgroundTask() throws {
+        let source = SlowOSLogSource(delay: 1)
+        defer { source.release() }
+        let client = try start(TracewayOptions(recordAllSessions: true), osLog: source)
+        source.add("checkout completed", at: Date())
+        struct Declined: Error {}
+        Traceway.captureException(Declined())
+        let paused = expectation(description: "background export")
+        client.appPaused {
+            XCTAssertEqual(self.lines("oslog").map { $0.body }, [.string("checkout completed")])
+            XCTAssertEqual(self.logs.events("exception").count, 1)
+            paused.fulfill()
+        }
+        wait(for: [paused], timeout: 5)
+    }
+
+    func testExceptionCanFinishWhilePauseStillWaitsForTheSameRead() throws {
+        let source = SlowOSLogSource(delay: nil)
+        defer { source.release() }
+        let client = try start(TracewayOptions(recordAllSessions: true), osLog: source)
+        source.add("still reading", at: Date())
+        let paused = DispatchSemaphore(value: 0)
+        client.appPaused { paused.signal() }
+        client.onQueueSync {}
+        struct Declined: Error {}
+        Traceway.captureException(Declined())
+        XCTAssertTrue(eventually { !self.logs.events("exception").isEmpty })
+        XCTAssertEqual(source.ended, 0)
+        XCTAssertEqual(paused.wait(timeout: .now()), .timedOut)
+        source.release()
+        XCTAssertEqual(paused.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(source.reads, 1)
+        XCTAssertEqual(lines("oslog").map { $0.body }, [.string("still reading")])
+    }
+
+    func testPauseStillCompletesOnceIfTheUnifiedLogHangs() throws {
+        let source = SlowOSLogSource(delay: nil)
+        defer { source.release() }
+        let client = try start(TracewayOptions(recordAllSessions: true), osLog: source)
+        let paused = expectation(description: "bounded background export")
+        paused.assertForOverFulfill = true
+        client.appPaused { paused.fulfill() }
+        wait(for: [paused], timeout: 6)
+        XCTAssertEqual(source.ended, 0)
+        source.release()
+        client.flush(timeout: 5)
+    }
+
     /// IOS2-7: an error storm is one read of the unified log, not one per
     /// exception queued behind each other.
     func testManyExceptionsShareOneLogRead() throws {

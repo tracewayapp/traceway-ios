@@ -1613,7 +1613,7 @@ public final class TracewayClient: @unchecked Sendable {
                 self.metrics.flush(final: true)
             }
             // What the app logged since the last read goes with the rest.
-            self.afterLogs { self.flushSession(completion) }
+            self.afterLogs(for: .background) { self.flushSession(completion) }
         }
     }
 
@@ -2674,64 +2674,42 @@ extension TracewayClient {
         }
     }
 
-    /// How long an exception waits for the unified log to be read before it
-    /// is recorded (and written to disk) without the lines still unread.
-    static let logReadWaitSeconds: TimeInterval = 0.5
-
-    /// Runs `work` on the client's queue once the lines logged so far are
-    /// recorded, so an exception's breadcrumbs include them; at most
-    /// `logReadWaitSeconds` later, whether the read is done or not (lines it
-    /// finds later still go out as breadcrumbs). Calls made while a read is
-    /// queued or running share it: an error storm is one read, not hundreds.
-    func afterLogs(_ work: @escaping () -> Void) {
+    /// Exceptions must get to disk promptly. A background flush has a
+    /// UIKit task to keep the process alive while it reads the log. Ending
+    /// that task early can suspend the app before the lines are exported.
+    /// Both share a read, with a separate deadline for each kind of work.
+    private func afterLogs(for purpose: LogWaiters.Purpose = .exception, _ work: @escaping () -> Void) {
         guard readsOSLog.value else {
             onQueue(work)
             return
         }
-        let job = Unchecked(work)
-        let read: Int? = waitingForLogs.withValue { waiting in
-            if waiting.read != nil {
-                waiting.jobs.append(job)
-                return nil
+        let ticket = waitingForLogs.withValue { waiting in
+            waiting.enqueue(Unchecked(work), for: purpose)
+        }
+        if ticket.firstForPurpose {
+            queue.asyncAfter(deadline: .now() + purpose.timeout) { [weak self] in
+                self?.releaseLogWaiters(ticket.read, for: purpose)
             }
-            waiting.lastRead += 1
-            waiting.read = waiting.lastRead
-            waiting.jobs = [job]
-            return waiting.lastRead
         }
-        guard let read = read else { return }
-        queue.asyncAfter(deadline: .now() + TracewayClient.logReadWaitSeconds) { [weak self] in
-            self?.releaseLogWaiters(read)
-        }
+        guard ticket.startRead else { return }
         logQueue.async { [weak self] in
             guard let self = self else { return }
             self.pollLogs()
-            self.releaseLogWaiters(read)
+            self.releaseLogWaiters(ticket.read)
         }
     }
 
-    /// Hands the work waiting for log read `read` to the client's queue,
-    /// once: after the lines the read found, or at its deadline.
-    private func releaseLogWaiters(_ read: Int) {
-        let jobs = waitingForLogs.withValue { waiting -> [Unchecked<() -> Void>] in
-            guard waiting.read == read else { return [] }
-            let taken = waiting.jobs
-            waiting.read = nil
-            waiting.jobs = []
-            return taken
+    /// Hand work to the client's queue once, on completion or timeout.
+    private func releaseLogWaiters(_ read: Int, for purpose: LogWaiters.Purpose? = nil) {
+        let jobs = waitingForLogs.withValue { waiting in
+            waiting.read == read ? waiting.take(purpose) : []
         }
         for job in jobs { onQueue(job.value) }
     }
 
-    /// Runs the work waiting for a log read now, whether the read is done
-    /// or not (the client stops). On the client's queue.
+    /// Run all remaining work immediately on the client's queue at shutdown.
     private func runLogWaiters() {
-        let jobs = waitingForLogs.withValue { waiting -> [Unchecked<() -> Void>] in
-            let taken = waiting.jobs
-            waiting.read = nil
-            waiting.jobs = []
-            return taken
-        }
+        let jobs = waitingForLogs.withValue { $0.take() }
         for job in jobs { job.value() }
     }
 
@@ -2913,11 +2891,36 @@ extension TracewayClient: RouterHooks {
 }
 
 /// The `afterLogs` work waiting for one unified-log read.
-struct LogWaiters {
-    /// The read queued or running now.
-    var read: Int?
-    var lastRead = 0
-    var jobs: [Unchecked<() -> Void>] = []
+private struct LogWaiters {
+    enum Purpose {
+        case exception, background
+
+        var timeout: TimeInterval {
+            switch self {
+            case .exception: return 0.5
+            case .background: return 3
+            }
+        }
+    }
+
+    typealias Job = Unchecked<() -> Void>
+    private var jobs: [Purpose: [Job]] = [:]
+    private(set) var read = 0
+
+    mutating func enqueue(_ job: Job, for purpose: Purpose) -> (read: Int, startRead: Bool, firstForPurpose: Bool) {
+        let start = jobs.isEmpty
+        if start { read += 1 }
+        let first = jobs[purpose] == nil
+        jobs[purpose, default: []].append(job)
+        return (read, start, first)
+    }
+
+    mutating func take(_ purpose: Purpose? = nil) -> [Job] {
+        if let purpose = purpose { return jobs.removeValue(forKey: purpose) ?? [] }
+        // Record pending errors before the background flush starts.
+        defer { jobs.removeAll() }
+        return (jobs[.exception] ?? []) + (jobs[.background] ?? [])
+    }
 }
 
 /// Hands a value the SDK synchronizes itself to another queue.

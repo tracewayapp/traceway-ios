@@ -561,6 +561,7 @@ def main():
         print('\n[6] the buffer outlives a kill in the background')
         names, spans, issues, sessions = snapshot(api, since, instance)
         check('e2e before kill' not in bodies(names), 'the killed run sent its buffer nowhere')
+        check('e2e slow background log' not in bodies(names), 'the delayed unified log stayed in the buffer')
         launch('resume')
         resumed = wait_phase('resumed', 300)
         check(resumed.get('session') == killed.get('session') == session_id, 'the next start continued the session',
@@ -572,6 +573,10 @@ def main():
         restored = [r for r in names.get('(console)', []) if r.get('body') == 'e2e before kill']
         check(len(restored) == 1 and attrs(restored[0]).get('session.id') == session_id,
               "its error brought up the log the killed run had buffered", f'{len(restored)}')
+        slow = [r for r in names.get('(console)', []) if r.get('body') == 'e2e slow background log']
+        check(len(slow) == 1 and attrs(slow[0]).get('session.id') == session_id
+              and attrs(slow[0]).get('log.source') == 'oslog' and 'user.id' not in attrs(slow[0]),
+              'the restarted app restored the delayed unified log once in the original session', f'{len(slow)}')
         crashes = [attrs(r) for r in names.get('exception', []) if attrs(r).get('traceway.crash') in (True, 'true')]
         check(len(crashes) == 1, "the earlier run's crash was reported", f'{len(crashes)}')
         check(crashes and 'user.id' not in crashes[0] and restored and 'user.id' not in attrs(restored[0]),
