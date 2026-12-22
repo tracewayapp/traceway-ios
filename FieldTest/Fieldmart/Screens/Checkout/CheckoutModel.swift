@@ -108,12 +108,10 @@ final class CheckoutModel: ObservableObject {
         guard !placing else { return }
         placing = true
         orderFailed = false
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withFullDate]
         let body: [String: Any] = [
             "name": name, "email": email, "phone": phone, "createAccount": createAccount,
             "address": address, "city": city, "postcode": postcode, "country": country,
-            "deliveryDate": formatter.string(from: deliveryDate), "window": window, "leaveAtDoor": leaveAtDoor,
+            "deliveryDate": FMFormat.checkoutDate(deliveryDate), "window": window, "leaveAtDoor": leaveAtDoor,
             "giftWrap": giftWrap, "giftNote": giftNote, "cardName": cardName, "saveCard": saveCard,
             "tipPercent": Int(tip.rounded()), "promo": promo, "rating": rating, "notes": notes,
             "items": quantities, "instructions": menuChoice.map { FMText.menuItems[$0] } ?? "",

@@ -17,6 +17,15 @@ public enum FMFormat {
         "$" + cents(value)
     }
 
+    /// Checkout dates are local calendar days. Sending local midnight as
+    /// UTC would move the delivery one day earlier east of Greenwich.
+    public static func checkoutDate(_ date: Date, timeZone: TimeZone = .current) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withFullDate]
+        formatter.timeZone = timeZone
+        return formatter.string(from: date)
+    }
+
     /// The change from `from` to `to` in percent with two decimals and a
     /// sign: `"+1.25%"`, `"-0.40%"`, computed in integers (basis points).
     public static func changePercent(from: Int, to: Int) -> String {

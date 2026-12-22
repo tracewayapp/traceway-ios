@@ -177,7 +177,7 @@ struct CheckoutView: View {
             HStack {
                 Text(FMText.Checkout.date).foregroundColor(.primary)
                 Spacer()
-                Text(CheckoutView.dateText(model.deliveryDate)).foregroundColor(.secondary)
+                Text(FMFormat.checkoutDate(model.deliveryDate)).foregroundColor(.secondary)
                 Image(systemName: "calendar").foregroundColor(.secondary)
             }
             .padding(.vertical, 6)
@@ -351,13 +351,6 @@ struct CheckoutView: View {
             .fmID("fm-checkout-place")
             .disabled(model.placing)
         }
-    }
-
-    static func dateText(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
     }
 }
 

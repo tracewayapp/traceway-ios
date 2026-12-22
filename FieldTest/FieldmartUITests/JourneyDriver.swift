@@ -793,42 +793,37 @@ final class JourneyDriver {
             }
             return
         }
+        let done = element(id + "-done")
         if id.contains("date") {
-            pickDate(value)
+            let start = Date(timeIntervalSince1970: Double(t0Ms) / 1000)
+            let dateWheels = app.datePickers.firstMatch.pickerWheels
+            guard let target = Step.dateSelection(value, from: start), dateWheels.count == 3 else {
+                flags.insert("pick-failed")
+                note("pick \(id): invalid date or unexpected picker for \(value)")
+                if done.waitForExistence(timeout: 1) { done.tap() }
+                return
+            }
+            for change in target.wheels {
+                let wheel = dateWheels.element(boundBy: change.index)
+                if wheel.value as? String != change.value {
+                    wheel.adjust(toPickerWheelValue: change.value)
+                }
+            }
+            if done.waitForExistence(timeout: 1) { done.tap() }
+            // The picker can clamp a wheel adjustment to its 90-day range.
+            // Verify the date the app kept after closing the sheet.
+            let selected = app.buttons.matching(identifier: id)
+                .matching(NSPredicate(format: "label ENDSWITH %@", target.text)).firstMatch
+            guard selected.exists || selected.waitForExistence(timeout: 1) else {
+                flags.insert("pick-failed")
+                note("pick \(id): could not confirm \(target.text) on the form")
+                return
+            }
+            note("pick date confirmed \(target.text)")
         } else {
             wheels.firstMatch.adjust(toPickerWheelValue: value)
+            if done.waitForExistence(timeout: 1) { done.tap() }
         }
-        let done = element(id + "-done")
-        if done.waitForExistence(timeout: 1) { done.tap() }
-    }
-
-    /// A date wheel: `value` is `+Nd` (N days after today) or a
-    /// `yyyy-MM-dd` date. The Simulator's locale (en_US) orders the wheels
-    /// month, day, year.
-    private func pickDate(_ value: String) {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        var target = today
-        if value.hasPrefix("+") || value.hasSuffix("d"), let days = Step.dayOffset(value) {
-            target = calendar.date(byAdding: .day, value: days, to: today) ?? today
-        } else {
-            let parser = DateFormatter()
-            parser.locale = Locale(identifier: "en_US_POSIX")
-            parser.dateFormat = "yyyy-MM-dd"
-            target = parser.date(from: value) ?? today
-        }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.dateFormat = "MMMM"
-        let month = formatter.string(from: target)
-        let day = String(calendar.component(.day, from: target))
-        let year = String(calendar.component(.year, from: target))
-        let wheels = app.datePickers.firstMatch.pickerWheels
-        let values = [month, day, year]
-        for index in 0..<min(3, wheels.count) {
-            wheels.element(boundBy: index).adjust(toPickerWheelValue: values[index])
-        }
-        note("pick date \(month) \(day) \(year)")
     }
 
     // MARK: - Checkpoints

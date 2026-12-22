@@ -196,6 +196,58 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(taps, 1)
     }
 
+    func testDateWheelsCrossTheYearWithinTheCheckoutRange() throws {
+        // S5 logged January 5 but left the picker at its March 22 maximum.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let start = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 22)))
+        let end = try XCTUnwrap(calendar.date(byAdding: .day, value: 90, to: start))
+        let pick = try XCTUnwrap(Step.dateSelection("+14d", from: start, timeZone: calendar.timeZone))
+        XCTAssertEqual(pick.text, "2027-01-05")
+
+        var selected = start
+        for wheel in pick.wheels {
+            var date = calendar.dateComponents([.year, .month, .day], from: selected)
+            switch wheel.index {
+            case 0:
+                XCTAssertEqual(wheel.value, "January")
+                date.month = 1
+            case 1: date.day = Int(wheel.value)
+            case 2: date.year = Int(wheel.value)
+            default: XCTFail("Unexpected date wheel")
+            }
+            let adjusted = try XCTUnwrap(calendar.date(from: date))
+            selected = min(end, max(start, adjusted))
+        }
+        XCTAssertEqual(FMFormat.checkoutDate(selected, timeZone: calendar.timeZone), pick.text)
+    }
+
+    func testCheckoutDateKeepsTheDeviceDayInTheOrder() throws {
+        for name in ["Asia/Tokyo", "Europe/Oslo", "America/Toronto"] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = try XCTUnwrap(TimeZone(identifier: name))
+            let midnight = try XCTUnwrap(calendar.date(from: DateComponents(year: 2027, month: 1, day: 5)))
+            XCTAssertEqual(FMFormat.checkoutDate(midnight, timeZone: calendar.timeZone), "2027-01-05", name)
+        }
+    }
+
+    func testRelativeDateUsesTheRunStartInTheDeviceTimeZone() throws {
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        let start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-21T16:30:00Z"))
+        XCTAssertEqual(Step.dateSelection("+14d", from: start, timeZone: utc)?.text, "2027-01-04")
+        XCTAssertEqual(Step.dateSelection("+14d", from: start, timeZone: tokyo)?.text, "2027-01-05")
+    }
+
+    func testExplicitDateMustBeARealCalendarDay() throws {
+        let start = Date(timeIntervalSince1970: 0)
+        let date = try XCTUnwrap(Step.dateSelection("2028-02-29", from: start))
+        XCTAssertEqual(date.text, "2028-02-29")
+        XCTAssertEqual(date.wheels.map { $0.value }, ["2028", "February", "29"])
+        XCTAssertNil(Step.dateSelection("2027-02-29", from: start))
+        XCTAssertNil(Step.dateSelection("unknown", from: start))
+    }
+
     func testTiming() {
         let timing = StepTiming(index: 3, action: "tap", dueEpochMs: 1000, startEpochMs: 2600, endEpochMs: 2700)
         XCTAssertEqual(timing.lateMs, 1600)

@@ -331,6 +331,34 @@ public struct Step: Decodable {
         return Int(digits)
     }
 
+    /// Date wheels on the en_US simulator are month, day, year. Set the
+    /// year first. Moving from December to January in the old year would
+    /// hit the lower limit, then changing the year would hit the upper one.
+    public static func dateSelection(_ value: String, from start: Date, timeZone: TimeZone = .current)
+        -> (text: String, wheels: [(index: Int, value: String)])? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        let target: Date
+        if let days = dayOffset(value), value.hasPrefix("+") || value.hasSuffix("d") {
+            guard let date = calendar.date(byAdding: .day, value: days, to: calendar.startOfDay(for: start)) else {
+                return nil
+            }
+            target = date
+        } else {
+            formatter.dateFormat = "yyyy-MM-dd"
+            guard let date = formatter.date(from: value), formatter.string(from: date) == value else { return nil }
+            target = date
+        }
+        formatter.dateFormat = "MMMM"
+        let month = formatter.string(from: target)
+        let day = String(calendar.component(.day, from: target))
+        let year = String(calendar.component(.year, from: target))
+        return (FMFormat.checkoutDate(target, timeZone: timeZone), [(2, year), (0, month), (1, day)])
+    }
+
     /// How long the step takes by its own fields (typing: characters × delay).
     public var nominalDurationMs: Int {
         switch action {
