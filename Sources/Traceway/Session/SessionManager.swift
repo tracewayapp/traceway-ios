@@ -115,7 +115,7 @@ final class SessionManager {
         check()
         if current == nil { open() }
         lastActivityMs = now()
-        if lastActivityMs - lastPersistMs > 5000 { persist() }
+        if lastActivityMs - lastPersistMs > 5000 || lastActivityMs < lastPersistMs { persist() }
     }
 
     /// Ends an expired session. The next activity starts its successor.

@@ -311,11 +311,14 @@ final class MetricsRecorderTests: XCTestCase {
         let r = makeRecorder(session: { session.value }, deferUntilStart: true)
         for _ in 0..<100 { r.recorder.count("bad name") }
         for _ in 0..<100 { r.recorder.count("cart.add") }
+        // A custom startup burst must not evict internal crash/session metrics.
+        r.recorder.crash()
         session.value = "session-a"
         r.recorder.start()
         r.recorder.flush()
         r.recorder.stop()
         XCTAssertEqual(r.decoded.sums["cart.add"], 64)
+        XCTAssertEqual(r.decoded.sums[metricCrash], 1)
     }
 
     func testCustomMetricsKeepToTheirNamesAndTwoDimensions() {

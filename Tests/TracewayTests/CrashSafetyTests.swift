@@ -515,6 +515,32 @@ final class CrashSafetyTests: XCTestCase {
         )
         XCTAssertEqual(noFP, [0x0000_0001_0456_7890, 0x0000_0001_0456_8000])
 
+        // emitFrames strictly respects limit including pc and lr.
+        var limited: [UInt] = []
+        SignalStackWalk.emitFrames(
+            pc: rawPC,
+            lr: rawLR,
+            fp: 0x2008,
+            limit: 3,
+            mask: iosMask,
+            readRecord: { framesMap[$0] },
+            emit: { limited.append($0) }
+        )
+        XCTAssertEqual(limited.count, 3)
+
+        // BinaryImages.map handles loadAddr near UInt.max without wrapping.
+        let nearMax = BinaryImages.LoadedImage(loadAddr: UInt.max - 0x100, size: 0x200, uuid: "deadbeef", name: "Edge")
+        XCTAssertNil(BinaryImages.map(address: 0x10, images: [nearMax]))
+        XCTAssertEqual(BinaryImages.map(address: UInt.max - 0x50, images: [nearMax])?.offset, 0xB0)
+
+        // CrashRecordStore.buildMetadata sanitizes newlines in attribute keys too.
+        let meta = String(decoding: CrashRecordStore.buildMetadata(
+            attributes: ["bad\nkey": "val\nue"],
+            appVersion: "1.0"
+        ), as: UTF8.self)
+        XCTAssertFalse(meta.contains("\nkey="))
+        XCTAssertTrue(meta.contains("attr.bad key=val ue\n"))
+
         // lr == pc after stripping -> emitted only once.
         var sameLR: [UInt] = []
         SignalStackWalk.emitFrames(

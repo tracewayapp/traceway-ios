@@ -79,7 +79,7 @@ your app target.
 In a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/tracewayapp/traceway-ios.git", from: "2.2.0"),
+.package(url: "https://github.com/tracewayapp/traceway-ios.git", from: "2.3.0"),
 ```
 
 The package identity is `traceway-ios` and the library product is `Traceway`,

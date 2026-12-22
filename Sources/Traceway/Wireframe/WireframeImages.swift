@@ -189,13 +189,16 @@ final class WireframeImages {
             known.lastShownMs = nowMs
             return known
         }
+        let hasAlpha = image.cgImage.map(WireframeImages.hasAlpha) ?? false
+        let source = (Double(image.size.width * image.scale), Double(image.size.height * image.scale))
         guard pendingEncodes < WireframeImages.maxPendingEncodes, budget?.hasImageAllowance != false,
+              let size = WireframeImageEncoding.pixelSize(
+                  displayed: (Double(displayed.width), Double(displayed.height)), source: source, hasAlpha: hasAlpha
+              ),
               let picture = add(nowMs)
         else { return nil }
         sizes.bySize[key] = picture
-        encode(image, hasAlpha: image.cgImage.map(WireframeImages.hasAlpha) ?? false,
-               source: (Double(image.size.width * image.scale), Double(image.size.height * image.scale)),
-               displayed: displayed, into: picture)
+        encode(image, hasAlpha: hasAlpha, size: size, into: picture)
         return picture
     }
 
@@ -208,14 +211,18 @@ final class WireframeImages {
             known.picture.lastShownMs = nowMs
             return known.picture
         }
+        let hasAlpha = WireframeImages.hasAlpha(contents)
+        let source = (Double(contents.width), Double(contents.height))
         guard pendingEncodes < WireframeImages.maxPendingEncodes, budget?.hasImageAllowance != false,
+              let size = WireframeImageEncoding.pixelSize(
+                  displayed: (Double(displayed.width), Double(displayed.height)), source: source, hasAlpha: hasAlpha
+              ),
               let picture = add(nowMs)
         else { return nil }
         // The layer holds its contents, so their identifier is not reused
         // while the entry stands for them.
         byLayer.setObject(LayerPicture(contents: ObjectIdentifier(contents), size: key, picture: picture), forKey: layer)
-        encode(UIImage(cgImage: contents), hasAlpha: WireframeImages.hasAlpha(contents),
-               source: (Double(contents.width), Double(contents.height)), displayed: displayed, into: picture)
+        encode(UIImage(cgImage: contents), hasAlpha: hasAlpha, size: size, into: picture)
         return picture
     }
 
@@ -257,12 +264,8 @@ final class WireframeImages {
     }
 
     private func encode(
-        _ image: UIImage, hasAlpha: Bool, source: (width: Double, height: Double), displayed: CGSize,
-        into picture: Picture
+        _ image: UIImage, hasAlpha: Bool, size: (width: Int, height: Int), into picture: Picture
     ) {
-        guard let size = WireframeImageEncoding.pixelSize(
-            displayed: (Double(displayed.width), Double(displayed.height)), source: source, hasAlpha: hasAlpha
-        ) else { return }
         // Formats read the screen; they are made here, on the main thread.
         let opaque = WireframeImages.format(opaque: true)
         let clear = WireframeImages.format(opaque: false)

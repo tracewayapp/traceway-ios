@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0 — unreleased
+
+- **Replay recovery, consent & delivery**: persist segment indices before upload so immediate restarts never overwrite segment 0; enforce revocation immediately on the calling thread and recheck policy generation before posting; honor `Retry-After` delays across flushes, revocations, and exhausted retries; enforce queue byte limits on requeue; prevent post-shutdown retry uploads; validate damaged segment counters and respect session upload budgets.
+- **Session boundaries & unified logs**: preserve previous-run user attribution on recovered sessions and crashes; keep unreported sessions private across opt-in transitions; check inactivity expiry before shutdown; preserve millisecond timestamp precision in OTLP exports; keep delayed unified logs through backgrounding/restart, poll early for short streamed sessions, and share one blocked unified log read across exception timeouts.
+- **Crash, MetricKit & OpAMP hardening**: harden ARM64e signal stack walks and strictly enforce frame limits; reverse MetricKit frames to innermost-first while retaining the innermost 512 crashing frames; avoid redundant dyld rescans on unmapped frames and guard address range overflow; sanitize crash metadata attribute keys; cap override expiry timers to prevent overflow; bypass `replay.sessionSampleRate` on active replay overrides and confirm cached captures only after OpAMP responds.
+- **Metrics & wireframe privacy**: queue early custom `metric()`/`count()` calls separately so startup bursts cannot evict internal lifecycle/crash metrics; respect `maskAllInputs` on editable/search SwiftUI accessibility nodes and validate `pixelSize` before evicting cached wireframe images.
+
 ## 2.2.0 — 2026-12-04
 
 - **Session replay is on by default**: `TracewayOptions.screenCapture` now

@@ -2091,7 +2091,11 @@ public final class TracewayClient: @unchecked Sendable {
         overrideTimer?.cancel()
         overrideTimer = nil
         guard let expiry = control.nextOverrideExpiryMs, !isShutdown else { return }
-        let delay = max(0, expiry - Clock.nowMs()) + 1
+        let now = Clock.nowMs()
+        let remaining = expiry > now ? expiry - now : 0
+        // Cap to one day to prevent Int64 + 1 and DispatchTimeInterval nanosecond overflow;
+        // when the timer fires early for a multi-day capture, it reschedules until expiry.
+        let delay = min(remaining, 86_400_000) + 1
         let work = DispatchWorkItem { [weak self] in
             self?.overrideTimer = nil
             self?.applyReplay()

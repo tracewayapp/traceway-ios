@@ -118,6 +118,7 @@ final class MetricsRecorder {
     /// earlier run's crash. They are recorded once it starts.
     private var ready: Bool
     private var early: [() -> Void] = []
+    private var earlyCustom: [() -> Void] = []
     private var hosts: Set<String> = []
     private var inFlight: Set<String> = []
     private var customKeys: [String] = []
@@ -182,8 +183,9 @@ final class MetricsRecorder {
         let observations: [() -> Void] = locked {
             ready = true
             running = true
-            let taken = early
+            let taken = early + earlyCustom
             early = []
+            earlyCustom = []
             return taken
         }
         for observe in observations { observe() }
@@ -200,11 +202,16 @@ final class MetricsRecorder {
         }
     }
 
-    /// True when `observe` was kept for `start`.
-    private func deferred(_ observe: @escaping () -> Void) -> Bool {
+    /// True when `observe` was kept for `start`. Custom app metrics use a separate
+    /// bounded queue so a startup burst cannot evict lifecycle/crash metrics.
+    private func deferred(_ observe: @escaping () -> Void, custom: Bool = false) -> Bool {
         locked {
             if ready { return false }
-            if early.count < maxEarly { early.append(observe) }
+            if custom {
+                if earlyCustom.count < maxEarly { earlyCustom.append(observe) }
+            } else {
+                if early.count < maxEarly { early.append(observe) }
+            }
             return true
         }
     }
@@ -432,7 +439,7 @@ final class MetricsRecorder {
         if !locked({ ready }) {
             // The caller can change reference-typed values before startup finishes.
             let labels = MetricsRecorder.customDims(dims)
-            if deferred({ [weak self] in self?.metric(name, value, dims: labels) }) { return }
+            if deferred({ [weak self] in self?.metric(name, value, dims: labels) }, custom: true) { return }
         }
         guard active else { return }
         let labels = MetricsRecorder.customDims(dims)
@@ -444,7 +451,7 @@ final class MetricsRecorder {
         guard MetricsRecorder.isCustomName(name) else { return }
         if !locked({ ready }) {
             let labels = MetricsRecorder.customDims(dims)
-            if deferred({ [weak self] in self?.count(name, n, dims: labels) }) { return }
+            if deferred({ [weak self] in self?.count(name, n, dims: labels) }, custom: true) { return }
         }
         guard active else { return }
         let labels = MetricsRecorder.customDims(dims)

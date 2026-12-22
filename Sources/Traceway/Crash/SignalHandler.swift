@@ -76,19 +76,22 @@ enum SignalStackWalk {
     ) {
         let pc = stripAddress(rawPC, mask: mask)
         let lr = stripAddress(rawLR, mask: mask)
-        if pc != 0 {
+        var emitted = 0
+        if pc != 0 && emitted < limit {
             emit(pc)
+            emitted += 1
         }
         var emittedLR: UInt = 0
-        if lr != 0 && lr != pc {
+        if lr != 0 && lr != pc && emitted < limit {
             emit(lr)
+            emitted += 1
             emittedLR = lr
         }
-        if fp != 0 {
+        if fp != 0 && emitted < limit {
             walkFrameChain(
                 from: fp,
                 skipFirstLR: emittedLR,
-                limit: limit,
+                limit: limit - emitted,
                 mask: mask,
                 readRecord: readRecord,
                 emit: emit
@@ -192,21 +195,6 @@ private func twReadFrameRecord(_ fp: UInt) -> (savedFP: UInt, savedLR: UInt)? {
     )
     guard result == KERN_SUCCESS, copied == size else { return nil }
     return (scratch[0], scratch[1])
-}
-
-/// Walks the frame records from `fp0`. A smashed stack can point anywhere:
-/// each record is copied with `vm_read_overwrite`, which fails instead of
-/// faulting inside the handler on memory that is not readable.
-private func twWriteFrameChain(_ fd: Int32, _ fp0: UInt, skipFirstLR: UInt = 0) {
-    SignalStackWalk.walkFrameChain(
-        from: fp0,
-        skipFirstLR: skipFirstLR,
-        limit: twBacktraceCap,
-        readRecord: twReadFrameRecord
-    ) { addr in
-        twWriteHex(fd, addr)
-        twWrite(fd, "\n")
-    }
 }
 
 private func twSignalHandler(

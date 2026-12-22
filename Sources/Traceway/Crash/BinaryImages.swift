@@ -18,6 +18,7 @@ enum BinaryImages {
     /// Read and written under `lock`: the first captures can come from any
     /// thread at once (an issue while the SDK starts).
     private static var snapshot: [LoadedImage]?
+    private static var lastDyldCount: UInt32?
     private static var _scanForTesting: (() -> [LoadedImage])?
     private static let lock = NSLock()
 
@@ -52,21 +53,44 @@ enum BinaryImages {
     /// `<unknown>`. Must only be called in normal runtime (never inside a
     /// signal handler).
     static func map(_ address: UInt) -> (image: LoadedImage, offset: UInt)? {
-        if let hit = map(address: address, images: capture()) {
+        let cached = capture()
+        if let hit = map(address: address, images: cached) {
             return hit
         }
+        // Avoid rescanning all Mach-O headers on every unmapped frame (0x0, JIT, etc.)
+        // when dyld's loaded image count has not changed since the last scan.
+        #if canImport(Darwin)
+        let shouldRescan: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            if _scanForTesting != nil { return true }
+            return lastDyldCount != _dyld_image_count()
+        }()
+        if !shouldRescan { return nil }
+        #else
+        let hasTestScan: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            return _scanForTesting != nil
+        }()
+        if !hasTestScan { return nil }
+        #endif
         return map(address: address, images: refresh())
     }
 
     static func resetForTesting() {
         lock.lock()
         snapshot = nil
+        lastDyldCount = nil
         _scanForTesting = nil
         lock.unlock()
     }
 
     private static func performScanLocked() -> [LoadedImage] {
         if let custom = _scanForTesting { return custom() }
+        #if canImport(Darwin)
+        lastDyldCount = _dyld_image_count()
+        #endif
         return scan()
     }
 
@@ -137,7 +161,7 @@ enum BinaryImages {
 
     static func map(address: UInt, images: [LoadedImage]) -> (image: LoadedImage, offset: UInt)? {
         for img in images {
-            if address >= img.loadAddr && address < img.loadAddr &+ img.size {
+            if address >= img.loadAddr && address &- img.loadAddr < img.size {
                 return (img, address &- img.loadAddr)
             }
         }

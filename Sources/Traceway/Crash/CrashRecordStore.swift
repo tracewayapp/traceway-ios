@@ -43,7 +43,7 @@ enum CrashRecordStore {
             }
         }
         for (key, value) in attributes where !emitted.contains(key) {
-            text += "attr.\(key)=\(sanitize(value))\n"
+            text += "attr.\(sanitize(key))=\(sanitize(value))\n"
         }
         return Array(text.utf8)
     }

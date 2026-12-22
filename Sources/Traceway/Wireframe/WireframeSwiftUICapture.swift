@@ -67,6 +67,8 @@ extension WireframeCapture {
                 let isStatic = traits.contains(.staticText)
                 let isButton = traits.contains(.button) || traits.contains(.link)
                 if traits.contains(.image) && !isStatic { return }
+                let isInput = traits.contains(.searchField)
+                    || (!isStatic && !isButton && object.accessibilityValue?.isEmpty == false)
                 let parts = [object.accessibilityLabel, object.accessibilityValue]
                     .compactMap { $0 }.filter { !$0.isEmpty }
                 guard !parts.isEmpty else { return }
@@ -74,7 +76,9 @@ extension WireframeCapture {
                 guard frame.width > 0, frame.height > 0, frame.width.isFinite, frame.height.isFinite else { return }
                 let rect = WireframeRect(x: Double(frame.minX), y: Double(frame.minY),
                                          width: Double(frame.width), height: Double(frame.height))
-                items.append((rect, parts.joined(separator: " "), isStatic, isButton, markerPrivacy(rect)))
+                var priv = markerPrivacy(rect)
+                if maskAllInputs && isInput && priv == .show { priv = .mask }
+                items.append((rect, parts.joined(separator: " "), isStatic, isButton, priv))
                 return
             }
             for child in WireframeCapture.accessibilityChildren(of: object) { walk(child, depth: depth + 1) }

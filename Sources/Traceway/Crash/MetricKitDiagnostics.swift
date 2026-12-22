@@ -190,16 +190,21 @@ enum MetricKitDiagnostics {
         }
         var out: [MetricKitFrame] = []
         var node = stack["callStackRootFrames"]?.array?.first
-        while let frame = node?.object, out.count < maxFrames {
+        // Walk all the way to the leaf (up to a hard safety ceiling) so if a stack
+        // exceeds maxFrames, we keep the innermost (crashing) frames rather than the root.
+        let maxWalk = maxFrames * 4
+        var walked = 0
+        while let frame = node?.object, walked < maxWalk {
             out.append(MetricKitFrame(
                 uuid: uuidToken(frame["binaryUUID"]?.string),
                 offset: unsigned(frame["offsetIntoBinaryTextSegment"]),
                 address: unsigned(frame["address"]),
                 binaryName: nonEmpty(frame["binaryName"]?.string)
             ))
+            walked += 1
             node = frame["subFrames"]?.array?.first
         }
-        return Array(out.reversed())
+        return Array(out.suffix(maxFrames).reversed())
     }
 
     /// `6B5F4C2A-…` as 32 lowercase hex digits; nil when it is not a UUID.
