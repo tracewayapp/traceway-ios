@@ -280,6 +280,44 @@ final class MetricsRecorderTests: XCTestCase {
         XCTAssertEqual(Set(r.decoded.histograms.keys), ["app.start.duration|start_type=cold", "app.screen.ttid|screen=/"])
     }
 
+    func testStartupMetricsUseTheOriginalDimensionsAndTheFirstSessionSample() {
+        for sampled in [false, true] {
+            let session = Locked<String?>(nil)
+            let r = makeRecorder(
+                overlay: ["metrics": ["sampleRate": 0.5]],
+                session: { session.value },
+                deferUntilStart: true
+            )
+            let plan = NSMutableString(string: "trial")
+            r.recorder.metric("checkout.duration", 420, dims: ["plan": plan])
+            r.recorder.count("cart.add", 2, dims: ["plan": plan])
+            plan.append("-expired")
+            XCTAssertEqual(r.recorder.aggregator.size, 0)
+            session.value = sessionFor(rate: 0.5, sampled: sampled)
+            r.recorder.start()
+            r.recorder.flush()
+            r.recorder.stop()
+            if sampled {
+                XCTAssertEqual(r.decoded.histograms["checkout.duration|plan=trial"]?.sum, 420)
+                XCTAssertEqual(r.decoded.sums["cart.add|plan=trial"], 2)
+            } else {
+                XCTAssertTrue(r.bodies.value.isEmpty)
+            }
+        }
+    }
+
+    func testEarlyCustomMetricsShareTheBoundedStartupQueue() {
+        let session = Locked<String?>(nil)
+        let r = makeRecorder(session: { session.value }, deferUntilStart: true)
+        for _ in 0..<100 { r.recorder.count("bad name") }
+        for _ in 0..<100 { r.recorder.count("cart.add") }
+        session.value = "session-a"
+        r.recorder.start()
+        r.recorder.flush()
+        r.recorder.stop()
+        XCTAssertEqual(r.decoded.sums["cart.add"], 64)
+    }
+
     func testCustomMetricsKeepToTheirNamesAndTwoDimensions() {
         let r = makeRecorder()
         r.recorder.metric("checkout.duration", 420, dims: ["plan": "pro", "b": 1, "c": 2])

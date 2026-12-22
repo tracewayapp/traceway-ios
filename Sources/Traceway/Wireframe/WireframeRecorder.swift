@@ -506,7 +506,7 @@ final class WireframeRecorder: ReplaySource {
         let clip = SessionRecordingPayload(clipId: clipId, events: events, startedAtMs: start, endedAtMs: end,
                                            pictures: pictures.carried)
         // Reduced to its layout: the pictures held for it do not leave.
-        if clip.pictures.isEmpty { imageBudget?.release(pictures.carried) }
+        if clip.pictures.isEmpty { imageBudget?.release(pictures.carried, for: session) }
         if debug {
             NSLog("[Traceway] wireframe clip of %ld events, %ldKB, %.1fs", events.count, clip.approxBytes / 1024,
                   Double(end - start) / 1000)

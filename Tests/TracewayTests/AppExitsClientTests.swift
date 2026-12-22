@@ -5,7 +5,7 @@ import Foundation
 import XCTest
 import OpenTelemetryApi
 import OpenTelemetrySdk
-@testable import Traceway
+@_spi(Testing) @testable import Traceway
 
 /// Metrics payloads as the client sends them (OpenTelemetry has a `Locked`
 /// of its own, so the SDK's is not named here).
@@ -299,6 +299,27 @@ final class AppExitsClientTests: XCTestCase {
             waited += 500
         }
         host.runMain()
+    }
+
+    func testAHangAfterExpiryDoesNotBelongToTheEndedSession() throws {
+        let host = FakeVitalsHost()
+        let scheduler = ManualMetricsScheduler(nowMs: Clock.nowMs())
+        var options = TracewayOptions(remoteConfig: false)
+        options.sessionInactivityTimeoutMs = 1000
+        let client = try start(options, stateDirectory: stateDirectory(), vitalsHost: host, scheduler: scheduler,
+                               mainStack: { [0x100123] })
+        let expired = try XCTUnwrap(client.currentSessionId)
+        XCTAssertEqual(RunRecord.decode(client.store.get(ExitReasons.runKey))?.sessionId, expired)
+        XCTAssertTrue(eventually {
+            client.onQueueSync { client.sessions?.check() }
+            return client.currentSessionId == nil
+        })
+        XCTAssertNil(RunRecord.decode(client.store.get(ExitReasons.runKey))?.sessionId)
+        blockMain(host, scheduler, forMs: 3000)
+        client.appHangs?.settle()
+        client.flush(timeout: 5)
+        let hang = try XCTUnwrap(exceptions("AppHang").first)
+        XCTAssertNil(hang.attributes[Attr.sessionId])
     }
 
     func testAMainThreadBlockedPastTheThresholdIsAnAppHangIssue() throws {

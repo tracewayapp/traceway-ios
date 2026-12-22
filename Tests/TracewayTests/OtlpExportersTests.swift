@@ -44,6 +44,22 @@ final class OtlpExportersTests: XCTestCase {
         XCTAssertEqual(Otlp.logs(request.plain).first?.resource["service.name"], "test-app")
     }
 
+    func testSessionEndKeepsItsMillisecondInTheOTLPRequest() throws {
+        let http = FakeHTTP()
+        let exporter = makeLogExporter(logs, outbox: nil, transport: http)
+        // A session that ends at its start must not appear to end in the previous millisecond.
+        let times = (0..<1000).map { 1_797_472_877_000 + Int64($0) }
+        let records = times.map { logRecord("end", event: "session.end", atMs: $0) }
+        XCTAssertEqual(exporter.export(logRecords: records, explicitTimeout: nil), .success)
+        let request = try XCTUnwrap(http.requests.first)
+        let payload = try XCTUnwrap(Otlp.logsRequest(request.plain))
+        let sent = payload.resourceLogs.flatMap(\.scopeLogs).flatMap(\.logRecords)
+        XCTAssertEqual(sent.count, times.count)
+        let milliseconds = sent.map { Int64($0.timeUnixNano / 1_000_000) }.sorted()
+        let changed = zip(milliseconds, times).filter { $0 != $1 }
+        XCTAssertEqual(changed.count, 0)
+    }
+
     func testAPassingFailureIsRetriedBeforeTheBatchIsQueued() {
         let dir = scratchDirectory(self)
         // (Not a 429: a throttled export is not tried again at once.)

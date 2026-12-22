@@ -273,6 +273,14 @@ All of it is the `console` signal: the remote `signals.console` settings
 unified log is not read at all, and what the app logged meanwhile is not read
 when the console comes back on either.
 
+If logs disappear during a burst, check Issues for
+`traceway.review.reason=client_log_rate_limit`. Traceway limits ordinary
+records per project and client IP, so devices sharing an IP can use the
+same allowance. The issue shows the server’s limit in
+`traceway.logs.limit_30s` and the number dropped from the triggering
+batch in `traceway.logs.dropped`. The SDK does not retry a partially
+accepted batch.
+
 ### Actions and events
 
 ```swift
@@ -305,15 +313,22 @@ There is no `setUser`: `user.id` is an attribute like any other. At most 64
 attributes are kept. `Traceway.instanceId` (`service.instance.id`) and
 `Traceway.currentSessionId` (`session.id`) name this installation and session.
 
-A session ends 15 minutes after the user's last activity or the app leaving the
-foreground, whichever came later, or after an hour in all; a restart or a
-return from the background inside that time goes on with it. Going to
-the background and `Traceway.flush` send `traceway.session.update` with the
-session's counters (the replay budget used, picture bytes) and keep them with
-the session on disk, with its memory peak. The app is usually killed in the
-background: when it is next opened after the session expired, the SDK first
-sends that session's `session.end`, at the time the app left the foreground,
-with the counters and attributes the session had, then starts a new session.
+A session ends after 15 minutes of inactivity or one hour in total. Leaving
+the foreground counts as the last activity of a session that is still open.
+Returning or restarting within both limits resumes the session.
+
+With session reporting enabled, `Traceway.flush` and a move to the
+background send `traceway.session.update` when the counters or global
+attributes have changed. This includes removing `user.id` on sign-out.
+With `persistToDisk` enabled, the SDK saves session attributes and counters
+with the memory peak. If the process dies and the session expires, a launch
+within 24 hours of its end can close it with `session.end` and its own saved
+attributes. Keep secrets out of global attributes.
+
+With `sessions: false`, the SDK keeps a session ID to correlate other
+enabled signals and discards the saved session event. Turning reporting
+back on at a later launch starts a fresh session, even inside the
+inactivity window.
 
 ### Interactions
 
@@ -807,6 +822,8 @@ TracewayReplay.stop()
   the counter of the last session and its replay budget (50 MiB, 10,000
   events, 4 MiB of pictures) are kept in
   `Application Support/traceway_replay/<key of token and server>`.
+  If that counter is damaged, streaming waits for a new session id to
+  avoid overwriting an earlier recording.
 - **Any call, any time**: before `start`, after `stop`, twice, from any
   thread and with any arguments, a call does nothing it should not;
   completions run once, on a background queue.
@@ -893,6 +910,8 @@ Traceway.metric("checkout.duration", value: 1234, dimensions: ["plan": "pro"])
 Traceway.count("cart.add")
 Traceway.setMetricDimension("experiment", "b") // `custom.experiment` on every metric
 ```
+
+You can call `Traceway.metric` and `Traceway.count` as soon as initialization begins. The SDK takes a snapshot of the dimensions you pass with each call. It buffers up to 64 observations during startup, including built-in metrics, and applies the first session’s sampling settings.
 
 Custom names are `[a-z][a-z0-9_.]`, up to 63 characters, outside `app.`,
 `browser.`, `traceway.` and `custom.`, with at most two dimensions.
@@ -1359,7 +1378,8 @@ via Firebase Test Lab. See [CI/README.md](CI/README.md).
   breadcrumbs, tap selector, request span, session and replay, a recording
   trigger, a capture from the dashboard, a remote rule built from a recorded
   selector, and a session that survives a kill with an earlier crash reported.
-  `--gallery DIR` replays a wireframe gallery as the app's screen.
+  `--gallery DIR` requires a recording in `DIR/events.json` and replays
+  it as the app's screen. Omit the option for a synthetic screen.
 
 ## Links
 

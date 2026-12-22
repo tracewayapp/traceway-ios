@@ -122,7 +122,7 @@ final class CollectionBudgetTests: XCTestCase {
         budget.use("s1")
         XCTAssertTrue(budget.holdImage("s1", picture("a", 100)))
         XCTAssertFalse(budget.holdImage("s1", picture("b", 1)), "the room is held")
-        budget.release([picture("a", 100)])
+        budget.release([picture("a", 100)], for: "s1")
         XCTAssertTrue(budget.holdImage("s1", picture("b", 100)), "the room is free again")
         XCTAssertFalse(budget.admit("s1", bytes: 11, pictures: [picture("b", 100)]), "past the session's bytes")
         XCTAssertEqual(imageBytes(budget, "s1"), 0)
@@ -139,7 +139,7 @@ final class CollectionBudgetTests: XCTestCase {
         XCTAssertTrue(budget.holdImage("s1", picture("a", 60)))
         XCTAssertTrue(budget.holdImage("s1", picture("b", 40)), "60 are held, not 120")
         // The first clip is dropped: the second still holds the picture.
-        budget.release([picture("a", 60)])
+        budget.release([picture("a", 60)], for: "s1")
         XCTAssertFalse(budget.holdImage("s1", picture("c", 1)))
         XCTAssertTrue(budget.admit("s1", bytes: 1, pictures: [picture("a", 60), picture("b", 40)]))
         XCTAssertEqual(imageBytes(budget, "s1"), 100)
@@ -161,6 +161,50 @@ final class CollectionBudgetTests: XCTestCase {
         XCTAssertTrue(budget.admit("s1", bytes: 1, pictures: [picture("a", 60)]))
         XCTAssertEqual(imageBytes(budget, "s1"), 60)
         XCTAssertEqual(imageBytes(budget, "s2"), 0)
+    }
+
+    func testALateSegmentCannotResetEitherSessionBudget() {
+        let store = StateStore(directory: nil)
+        let budget = CollectionBudget(maxBytes: 100, store: store)
+        budget.use("old")
+        XCTAssertTrue(budget.admit("old", bytes: 90))
+        budget.use("new")
+        XCTAssertTrue(budget.holdImage("new", picture("a", 60)))
+        XCTAssertTrue(budget.admit("new", bytes: 80, pictures: [picture("a", 60)]))
+        XCTAssertFalse(budget.admit("old", bytes: 20))
+        XCTAssertTrue(budget.admit("old", bytes: 10))
+        XCTAssertEqual(budget.currentSession, "new")
+        XCTAssertEqual(budget.snapshot("new")["traceway.collection.bytes"], 80)
+        XCTAssertEqual(imageBytes(budget, "new"), 60)
+        let restored = CollectionBudget(maxBytes: 100, store: store)
+        XCTAssertFalse(restored.admit("new", bytes: 21))
+        XCTAssertEqual(imageBytes(restored, "new"), 60)
+    }
+
+    func testAnOutstandingPictureDoesNotReserveRoomInTheNextSession() {
+        let budget = CollectionBudget(maxImageBytes: 100)
+        budget.use("old")
+        XCTAssertTrue(budget.holdImage("old", picture("a", 60)))
+        budget.use("new")
+        XCTAssertTrue(budget.holdImage("new", picture("a", 60)))
+        budget.release([picture("a", 60)], for: "old")
+        XCTAssertFalse(budget.holdImage("new", picture("b", 60)))
+        XCTAssertTrue(budget.holdImage("old", picture("b", 60)))
+        XCTAssertEqual(budget.currentSession, "new")
+    }
+
+    func testAStaleEncodeCannotDisplaceTheActiveSessionWithoutAStore() {
+        let budget = CollectionBudget(maxBytes: 100)
+        budget.use("first")
+        budget.use("second")
+        budget.use("active")
+        XCTAssertTrue(budget.admit("active", bytes: 90))
+        XCTAssertFalse(budget.hasUploaded("first"))
+        _ = budget.snapshot(nil)
+        XCTAssertFalse(budget.admit("first", bytes: 1))
+        XCTAssertFalse(budget.admit("active", bytes: 11))
+        XCTAssertTrue(budget.admit("second", bytes: 100))
+        XCTAssertEqual(budget.currentSession, "active")
     }
 
     func testWithoutASessionPicturesAreRefusedAndNothingIsSaved() {

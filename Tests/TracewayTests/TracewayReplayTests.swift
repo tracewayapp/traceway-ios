@@ -307,6 +307,53 @@ final class TracewayReplayTests: XCTestCase {
         XCTAssertEqual(uploadedIndexes("s1"), [0])
     }
 
+    func testTheNextSegmentIndexSurvivesAKillAsSoonAsTheUploadFinishes() throws {
+        let clock = ManualClock()
+        let engine = try XCTUnwrap(start(clock: clock))
+        stream("s1")
+        engine.store.flush()
+        clock.advance(1000)
+        XCTAssertEqual(flushed(), true)
+        XCTAssertTrue(drained())
+        XCTAssertEqual(uploadedIndexes("s1"), [0])
+
+        // Only what was on disk at the time of the upload survives.
+        let file = directory.appendingPathComponent("state.json")
+        let saved = try Data(contentsOf: file)
+        TracewayReplay.stop()
+        settle()
+        try saved.write(to: file)
+        start(clock: clock)
+        stream("s1")
+        clock.advance(1000)
+        XCTAssertEqual(flushed(), true)
+        XCTAssertTrue(drained())
+        XCTAssertEqual(uploadedIndexes("s1"), [0, 1])
+    }
+
+    func testADamagedCounterDoesNotRestartTheCallersSessionAtZero() {
+        let store = StateStore(directory: directory, destination: "https://traceway.example.com")
+        store.set("session", ["sessionId": "s1", "segmentIndex": "broken"])
+        store.flush()
+        store.seal()
+        let clock = ManualClock()
+        start(clock: clock)
+        stream("s1")
+        clock.advance(1000)
+        XCTAssertEqual(flushed(), false)
+        setSession("s1")
+        clock.advance(1000)
+        XCTAssertEqual(flushed(), false)
+        XCTAssertTrue(drained())
+        XCTAssertEqual(uploadedIndexes("s1"), [])
+
+        setSession("s2")
+        clock.advance(1000)
+        XCTAssertEqual(flushed(), true)
+        XCTAssertTrue(drained())
+        XCTAssertEqual(uploadedIndexes("s2"), [0])
+    }
+
     func testTheIndexContinuesAfterARestartWithTheSameSessionAndRestartsForAnother() {
         let clock = ManualClock()
         start(clock: clock)

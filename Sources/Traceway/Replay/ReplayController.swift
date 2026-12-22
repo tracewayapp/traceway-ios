@@ -30,6 +30,8 @@ final class ReplayController {
     private let encoder = DispatchQueue(label: "app.traceway.replay", qos: .utility)
 
     private var source: ReplaySource?
+    private var maskAllInputs = true
+    private var images: TracewayImagePolicy = .off
     private(set) var mode: Mode = .off
     private var maxAgeMs: Int64 = 600_000
     private var encodings = 0
@@ -70,10 +72,27 @@ final class ReplayController {
     }
 
     func attach(_ newSource: ReplaySource?) {
-        if let previous = source, previous !== newSource { previous.stop() }
+        if let previous = source, previous !== newSource {
+            // A detached recorder can miss a policy change before it returns.
+            previous.stop()
+            previous.clearBuffer()
+        }
         if newSource == nil { stopTimer() }
         source = newSource
         sync()
+    }
+
+    /// Keep the last policy here: an encode can outlive its recorder's
+    /// attachment, and still has to be dropped when the policy tightens.
+    func applyPrivacy(maskAllInputs: Bool, images: TracewayImagePolicy) {
+        let stricter = (maskAllInputs && !self.maskAllInputs) || images < self.images
+        self.maskAllInputs = maskAllInputs
+        self.images = images
+        if let recorder = source as? WireframeRecorder {
+            recorder.maskAllInputs = maskAllInputs
+            recorder.imagePolicy = images
+        }
+        if stricter { discardRecorded() }
     }
 
     /// `sessionSampled` is whether the session falls inside
@@ -82,7 +101,7 @@ final class ReplayController {
         self.maxAgeMs = maxAgeMs
         let effective: Mode = requested == .stream && !sessionSampled ? .buffer : requested
         let previous = mode
-        if previous == .stream, effective != .stream {
+        if previous == .stream, effective == .buffer {
             if inheritedStream, !sessionSampled {
                 // The session is outside the replay sample and streamed only
                 // for the moment between its start and this call, with the
@@ -116,14 +135,15 @@ final class ReplayController {
 
     private func sync() {
         if mode != .stream { stopTimer() }
-        guard let source = source else { return }
         if mode == .off {
-            if source.isRunning { source.stop() }
-            source.clearBuffer()
-            transport.discard()
+            // Even a detached recorder can have an encode still in flight.
+            discardRecorded()
             sessionCursor = nil
+            if source?.isRunning == true { source?.stop() }
+            source?.clearBuffer()
             return
         }
+        guard let source = source else { return }
         if !source.isRunning { source.start() }
         if mode == .stream, segmentTimer == nil {
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -258,7 +278,7 @@ final class ReplayController {
                 guard let clip = clip else { return }
                 guard !clip.events.isEmpty, self.mode != .off, discards == self.discards else {
                     // Not uploaded: the pictures held for it are not counted.
-                    self.budget.release(clip.pictures)
+                    self.budget.release(clip.pictures, for: budgetSession)
                     return
                 }
                 let segment = RecordingSegment(
@@ -277,7 +297,7 @@ final class ReplayController {
                     self.onBudgetDrop?()
                     return
                 }
-                self.transport.send([segment])
+                self.transport.send([segment], persisting: index == nil ? nil : self.budget.store)
             }
         }
     }

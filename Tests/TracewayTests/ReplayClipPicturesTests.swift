@@ -46,7 +46,7 @@ final class ReplayClipPicturesTests: XCTestCase {
         // Held until the clip is counted or dropped, and counted by neither yet.
         XCTAssertEqual(counted(budget), 0)
         XCTAssertFalse(budget.holdImage("s1", ClipPicture(key: "x", bytes: 10 * 1024 + 1)))
-        budget.release(clip.pictures)
+        budget.release(clip.pictures, for: "s1")
         XCTAssertTrue(budget.holdImage("s1", ClipPicture(key: "x", bytes: 70 * 1024)))
     }
 

@@ -255,7 +255,7 @@ public final class TracewayClient: @unchecked Sendable {
     private var reportedSessions: Set<String> = []
     /// What the last event of the current session carried: a flush that
     /// changed none of it sends no update.
-    private var lastSessionEvent: (id: String, attributes: [String: AttributeValue])?
+    private var lastSessionEvent: (id: String, attributes: [String: AttributeValue], globals: [String: String])?
     /// Captures known only from the cached config keep streaming, but start
     /// nothing new until the server has answered.
     private var capturesConfirmed = false
@@ -595,6 +595,7 @@ public final class TracewayClient: @unchecked Sendable {
             store: store,
             queue: queue,
             inactivityMs: options.effectiveSessionInactivityMs,
+            reportingEnabled: { [weak self] in self?.control.settings.sessionsEnabled ?? false },
             onStart: { [weak self] session, resumed in self?.onSessionStart(session, resumed: resumed) },
             onEnd: { [weak self] session, endedAt in self?.onSessionEnd(session, endedAtMs: endedAt) },
             onStoredEnd: { [weak self] session, endedAt in self?.onStoredSessionEnd(session, endedAtMs: endedAt) }
@@ -1515,6 +1516,8 @@ public final class TracewayClient: @unchecked Sendable {
             // The next run must not take this one's end for a crash.
             self.runShutDown()
             self.stopLogCapture()
+            // Shutdown can fall between expiry and the next session check.
+            self.sessions?.check()
             // What a streaming session recorded since its last segment goes
             // up with the last flush, under the session, as when it ends.
             if let session = self.sessions?.current { self.replay.onSessionEnd(session.id) }
@@ -1535,6 +1538,9 @@ public final class TracewayClient: @unchecked Sendable {
                 self.currentSession.value = nil
                 self.opamp?.stop()
                 self.replay.stop()
+                // The final flush has completed. A scheduled retry must not
+                // send frames from this client after shutdown.
+                self.replay.discardRecorded()
                 for timer in [self.refreshTimer, self.overrideTimer, self.progressTimer, self.flushTimer,
                               self.healthTimer] {
                     timer?.cancel()
@@ -1638,16 +1644,15 @@ public final class TracewayClient: @unchecked Sendable {
 
     /// A record of an earlier run (a crash it left on disk), under that
     /// run's resource. On the client's queue.
-    /// `marked`: the record says it is an earlier run's
-    /// (`traceway.previous_run`), which keeps it out of this run's session
-    /// and triggers; a session event of that run names its session itself.
+    /// Mark it as an earlier run's to keep it out of this run's session,
+    /// global attributes and triggers.
     private func emitEarlierRun(eventName: String, severity: Severity, attributes: [String: AttributeValue],
-                                resource: [String: String], time: Date, marked: Bool = true) {
+                                resource: [String: String], time: Date) {
         guard !isShutdown, let router = router else { return }
         var values: [String: AttributeValue] = [:]
         for (key, value) in resource { values[key] = .string(value) }
         var attributes = attributes
-        if marked { attributes[Attr.previousRun] = .bool(true) }
+        attributes[Attr.previousRun] = .bool(true)
         router.routeLog(ReadableLogRecord(
             resource: Resource().merging(other: Resource(attributes: values)),
             instrumentationScopeInfo: InstrumentationScopeInfo(name: TracewaySDK.name, version: TracewaySDK.version),
@@ -1678,7 +1683,7 @@ public final class TracewayClient: @unchecked Sendable {
     /// the global attributes the router adds and this run's version, so
     /// that a later run can end the session as it was.
     private func noteSessionEvent(_ session: SessionInfo, _ attributes: [String: AttributeValue]) {
-        lastSessionEvent = (session.id, attributes)
+        lastSessionEvent = (session.id, attributes, globalAttributes)
         var saved: [String: JSON] = [:]
         for (key, value) in globalAttributes { saved[key] = .string(value) }
         for (key, value) in attributes {
@@ -1698,16 +1703,16 @@ public final class TracewayClient: @unchecked Sendable {
     }
 
     /// The app may not come back (it went to the background, or flushes):
-    /// the current session's counters reach the server now, unless they
-    /// did already, and stay with the session on disk with its memory peak
-    /// so far.
+    /// send changed counters or global attributes and keep them with the
+    /// session on disk, along with its memory peak so far.
     private func sendSessionUpdate() {
         guard let manager = sessions, let session = manager.current else { return }
         manager.save()
         if options.captureMetrics, started { memoryPeaks.remember(session.id) }
         guard reportedSessions.contains(session.id) else { return }
         let attributes = sessionAttributes(session)
-        if let last = lastSessionEvent, last.id == session.id, last.attributes == attributes { return }
+        if let last = lastSessionEvent, last.id == session.id,
+           last.attributes == attributes, last.globals == globalAttributes { return }
         emit(eventName: Events.sessionUpdate, severity: .info, attributes: attributes)
         noteSessionEvent(session, attributes)
     }
@@ -1719,32 +1724,33 @@ public final class TracewayClient: @unchecked Sendable {
     private func onStoredSessionEnd(_ session: SessionInfo, endedAtMs: Int64) {
         let saved = store.get(TracewayClient.sessionEventKey)?.object
         store.set(TracewayClient.sessionEventKey, nil)
+        // The SDK keeps a session id for correlation even when reporting is
+        // disabled. Only an event saved for this id proves it was reported.
         guard control.settings.sessionsEnabled,
+              let saved = saved, saved["id"]?.string == session.id,
               Clock.nowMs() - endedAtMs <= TracewayClient.storedSessionEndMaxAgeMs
         else { return }
         var attributes: [String: AttributeValue] = [:]
         var resource = resourceAttributes
-        if let saved = saved, saved["id"]?.string == session.id {
-            for (key, value) in saved["attributes"]?.object ?? [:] {
-                if let text = value.string {
-                    attributes[key] = .string(text)
-                } else if let flag = value.bool {
-                    attributes[key] = .bool(flag)
-                } else if let number = value.int {
-                    attributes[key] = .int(number)
-                } else if let number = value.number {
-                    attributes[key] = .double(number)
-                }
+        for (key, value) in saved["attributes"]?.object ?? [:] {
+            if let text = value.string {
+                attributes[key] = .string(text)
+            } else if let flag = value.bool {
+                attributes[key] = .bool(flag)
+            } else if let number = value.int {
+                attributes[key] = .int(number)
+            } else if let number = value.number {
+                attributes[key] = .double(number)
             }
-            for key in ["service.version", "os.version", "os.major"] {
-                if let value = saved[key]?.string { resource[key] = value }
-            }
+        }
+        for key in ["service.version", "os.version", "os.major"] {
+            if let value = saved[key]?.string { resource[key] = value }
         }
         attributes[Attr.sessionId] = .string(session.id)
         attributes[Attr.sessionStartedAt] = .int(Int(session.startedAtMs))
         for (key, value) in replay.budget.snapshot(session.id) { attributes[key] = .int(value) }
         emitEarlierRun(eventName: Events.sessionEnd, severity: .info, attributes: attributes, resource: resource,
-                       time: Clock.date(ms: endedAtMs), marked: false)
+                       time: Clock.date(ms: endedAtMs))
     }
 
     /// What every session event carries: the session, how much of its
@@ -1829,6 +1835,10 @@ public final class TracewayClient: @unchecked Sendable {
                 time: resumed ? nil : Clock.date(ms: session.startedAtMs)
             )
             noteSessionEvent(session, attributes)
+        } else {
+            // A resumed session still tracks activity for correlation. Its
+            // newer timestamps must never close an old event on a later run.
+            store.set(TracewayClient.sessionEventKey, nil)
         }
         updateCrashMetadata(session)
         runSessionChanged(session.id)
@@ -1839,6 +1849,9 @@ public final class TracewayClient: @unchecked Sendable {
     private func onSessionEnd(_ session: SessionInfo, endedAtMs: Int64) {
         // Until the next activity starts its successor there is none.
         currentSession.value = nil
+        metricsSession.value = nil
+        updateCrashMetadata()
+        runSessionChanged(nil)
         replay.onSessionEnd(session.id)
         if options.captureMetrics { memoryPeaks.ended(session.id) }
         emitSessionEnd(session, endedAtMs: endedAtMs)
@@ -2088,15 +2101,7 @@ public final class TracewayClient: @unchecked Sendable {
     func applyReplay() {
         let session = sessions?.currentId
         let settings = control.settings
-        if let recorder = screenRecorder as? WireframeRecorder {
-            let stricter = (settings.replayMaskAllInputs && !recorder.maskAllInputs)
-                || settings.replayImages < recorder.imagePolicy
-            recorder.maskAllInputs = settings.replayMaskAllInputs
-            recorder.imagePolicy = settings.replayImages
-            // The recorder dropped the frames it held; clips already made of
-            // them are not uploaded either.
-            if stricter { replay.discardRecorded() }
-        }
+        replay.applyPrivacy(maskAllInputs: settings.replayMaskAllInputs, images: settings.replayImages)
         replay.apply(
             control.replayMode,
             maxAgeMs: Int64(settings.bufferMaxAgeSeconds * 1000),
@@ -2481,7 +2486,7 @@ extension TracewayClient {
         onQueue { self.updateRun { $0.terminated = true } }
     }
 
-    private func runSessionChanged(_ session: String) {
+    private func runSessionChanged(_ session: String?) {
         updateRun { $0.sessionId = session }
     }
 
@@ -2801,13 +2806,13 @@ extension TracewayClient: RouterHooks {
     // session's start from them and nothing else.
     func enrichLog(_ record: inout ReadableLogRecord, signal: String) -> Bool {
         let existing = record.attributes
+        // The user signed in now may not be the one who left this record.
+        if existing[Attr.previousRun] == .bool(true) { return true }
         for (key, value) in globalAttributes where existing[key] == nil {
             record.setAttribute(key: key, value: .string(value))
         }
-        // A crash, or an issue an earlier run left, is never collapsed into
-        // other errors or held to their rate: it is the one that matters.
-        let always = existing["traceway.crash"] == .bool(true) || existing[Attr.previousRun] == .bool(true)
-        if signal == "errors", !always {
+        // A crash is never collapsed into other errors or held to their rate.
+        if signal == "errors", existing["traceway.crash"] != .bool(true) {
             let key = "\(existing["exception.type"]?.description ?? ""):\(existing["exception.message"]?.description ?? "")"
             guard admitError(key) else {
                 suppressedErrorsTotal += 1

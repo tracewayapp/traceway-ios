@@ -127,6 +127,12 @@ enum Clock {
     }
 
     static func date(ms: Int64) -> Date {
-        Date(timeIntervalSince1970: Double(ms) / 1000)
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+        // OTLP converts the seconds back to integer nanoseconds. A rounded-down
+        // Date can put the end of an idle session just before its own start.
+        let nanos = (date.timeIntervalSince1970 * 1_000_000_000).rounded(.down)
+        guard let sent = UInt64(exactly: nanos), Int64(sent / 1_000_000) < ms else { return date }
+        // Move one representable step, allowing for Date's different reference epoch.
+        return date.addingTimeInterval(max(date.timeIntervalSince1970.ulp, date.timeIntervalSinceReferenceDate.ulp))
     }
 }

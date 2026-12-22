@@ -13,11 +13,59 @@ import XCTest
 final class E2EScriptTests: XCTestCase {
     private var env: [String: String] { ProcessInfo.processInfo.environment }
 
+    func testAnExplicitGalleryMustSupplyARecording() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func script() throws -> E2EScript {
+            try E2EScript(dsn: "", control: directory, state: directory, gallery: directory, otlp: nil)
+        }
+        XCTAssertThrowsError(try script())
+        let file = directory.appendingPathComponent("events.json")
+        for invalid in ["not JSON", "[]", #"[{"type":4,"timestamp":1}]"#,
+                        #"[{"type":4,"timestamp":1},{"type":2,"timestamp":1}]"#] {
+            try Data(invalid.utf8).write(to: file)
+            XCTAssertThrowsError(try script(), invalid)
+        }
+        let recording = """
+        [{"type":4,"timestamp":1},
+         {"type":2,"timestamp":1,"data":{"node":{"id":1,"type":0,"childNodes":[]}}}]
+        """
+        try Data(recording.utf8).write(to: file)
+        let source = try XCTUnwrap(script().gallery)
+        let clip = try XCTUnwrap(source.captureRecording(clipId: "still", sinceMs: 1000, untilMs: 2000))
+        XCTAssertEqual(clip.events.compactMap { $0["type"]?.int }, [4, 2, 5])
+    }
+
+    func testGalleryReplaysAcrossLoopBoundaries() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recording = """
+        [{"type":4,"timestamp":1000,"data":{"width":320,"height":480}},
+         {"type":2,"timestamp":1000,"data":{"node":{"id":1,"type":0,"childNodes":[{"id":2,"type":3,"textContent":"A"}]}}},
+         {"type":3,"timestamp":1500,"data":{"source":0,"texts":[{"id":2,"value":"B"}],"adds":[],"removes":[],"attributes":[]}},
+         {"type":5,"timestamp":2000,"data":{"tag":"traceway.end","payload":[]}}]
+        """
+        try Data(recording.utf8).write(to: directory.appendingPathComponent("events.json"))
+        let source = try GalleryReplaySource(directory: directory, origin: 10_000)
+        let clip = try XCTUnwrap(source.captureRecording(clipId: "loop", sinceMs: 9800, untilMs: 11_700))
+        let mirror = Mirror()
+        var frames: [String] = []
+        for event in clip.events {
+            mirror.play([event])
+            if [2, 3].contains(event["type"]?.int), let text = mirror.byId[2]?.text {
+                frames.append("\(try XCTUnwrap(event["timestamp"]?.int)) \(text)")
+            }
+        }
+        XCTAssertEqual(frames, ["9800 B", "10000 A", "10500 B", "11000 A", "11500 B"])
+        XCTAssertEqual(clip.events.compactMap { $0["type"]?.int }, [4, 2, 4, 2, 3, 4, 2, 3, 5])
+        XCTAssertEqual(clip.events.last?["timestamp"]?.int, 11_700)
+    }
+
     func testScript() throws {
         guard let dsn = env["TRACEWAY_E2E_DSN"], !dsn.isEmpty else {
             throw XCTSkip("the end-to-end script runs from CI/e2e/run.py")
         }
-        let script = E2EScript(
+        let script = try E2EScript(
             dsn: dsn,
             control: URL(fileURLWithPath: try XCTUnwrap(env["E2E_CONTROL_DIR"]), isDirectory: true),
             state: URL(fileURLWithPath: try XCTUnwrap(env["E2E_STATE_DIR"]), isDirectory: true),
@@ -38,15 +86,15 @@ final class E2EScript {
     let dsn: String
     let control: URL
     let state: URL
-    let gallery: URL?
+    let gallery: GalleryReplaySource?
     let otlp: String?
     private let syntheticScreen = SyntheticScreenSource()
 
-    init(dsn: String, control: URL, state: URL, gallery: URL?, otlp: String?) {
+    init(dsn: String, control: URL, state: URL, gallery: URL?, otlp: String?) throws {
         self.dsn = dsn
         self.control = control
         self.state = state
-        self.gallery = gallery
+        self.gallery = try gallery.map { try GalleryReplaySource(directory: $0) }
         self.otlp = otlp
     }
 
@@ -97,13 +145,14 @@ final class E2EScript {
             version: "e2e-1.0.0",
             environment: "e2e",
             screenCapture: true,
+            metricDimensions: ProcessInfo.processInfo.environment["E2E_METRIC_SLOT"].map { ["e2e_slot": $0] } ?? [:],
             collection: collection,
             telemetry: telemetry
         )
     }
 
     private func start(_ options: TracewayOptions, dsn: String?) throws -> TracewayClient {
-        let replay: ReplaySource = gallery.flatMap { try? GalleryReplaySource(directory: $0) } ?? syntheticScreen
+        let replay: ReplaySource = gallery ?? syntheticScreen
         // TRACEWAY_E2E_DSN keeps the 2.0 form: token@http://host.
         let parsed = try dsn.map(parseConnectionString)
         return try TracewayClient.start(
@@ -164,6 +213,7 @@ final class E2EScript {
         let client = try start(options(collection: ["triggers": [E2EScript.journeyTrigger.anyValue]]), dsn: dsn)
         Traceway.setAttribute("user.id", "e2e-user")
         phase("start", ["instance": client.instanceId, "session": client.currentSessionId ?? ""], wait: false)
+        Traceway.flush(timeout: 10)
 
         // 1. Breadcrumbs stay on the device until something needs them.
         Traceway.log("e2e breadcrumb log")
@@ -221,6 +271,8 @@ final class E2EScript {
         Traceway.metric("e2e.checkout", value: 1234, dimensions: ["plan": "pro"])
         Traceway.count("e2e.cart_add", n: 3)
         Traceway.flush(timeout: 10)
+        Traceway.removeAttribute("user.id")
+        Traceway.flush(timeout: 10)
         phase("rule_tapped")
 
         // 6. Going to the background saves the buffer; the app is then
@@ -237,7 +289,9 @@ final class E2EScript {
     /// is reported, and its first error brings up the killed run's buffer.
     func resume() throws {
         try writeCrashRecord()
-        let client = try start(options(), dsn: dsn)
+        var resumedOptions = options()
+        resumedOptions.attributes["user.id"] = "e2e-second-user"
+        let client = try start(resumedOptions, dsn: dsn)
         phase("resumed", ["instance": client.instanceId, "session": client.currentSessionId ?? ""], wait: false)
         pause(1)
         Traceway.captureMessage("e2e after restart")
@@ -296,16 +350,23 @@ final class GalleryReplaySource: ReplaySource {
     private let events: [JSON]
     private let first: Int64
     private let length: Int64
-    private let origin = Clock.nowMs()
+    private let origin: Int64
     private let lock = NSLock()
     private var running = false
 
-    init(directory: URL) throws {
+    init(directory: URL, origin: Int64 = Clock.nowMs()) throws {
+        self.origin = origin
         let data = try Data(contentsOf: directory.appendingPathComponent("events.json"))
-        events = try JSON.parse(data).array ?? []
-        first = Int64(events.first?["timestamp"]?.int ?? 0)
-        let last = Int64(events.last?["timestamp"]?.int ?? 0)
-        length = max(1, last - first)
+        guard let recording = try JSON.parse(data).array, recording.count >= 2,
+              recording[0]["type"]?.int == 4, recording[1]["type"]?.int == 2,
+              recording[1]["data"]?["node"]?["id"]?.int == documentNodeId,
+              let start = recording[0]["timestamp"]?.int, let end = recording.last?["timestamp"]?.int,
+              end >= start else {
+            throw JSON.ParseError(description: "events.json must start with rrweb metadata and a full snapshot")
+        }
+        events = recording
+        first = Int64(start)
+        length = Int64(end) - first
     }
 
     var isRunning: Bool {
@@ -319,7 +380,10 @@ final class GalleryReplaySource: ReplaySource {
     func hasFrames(sinceMs: Int64?, untilMs: Int64?) -> Bool { isRunning && !events.isEmpty }
 
     /// Where `ms` falls in the recording.
-    private func recordingTime(_ ms: Int64) -> Int64 { first + ((ms - origin) % length + length) % length }
+    private func recordingTime(_ ms: Int64) -> Int64 {
+        guard length > 0 else { return first }
+        return first + ((ms - origin) % length + length) % length
+    }
 
     func captureRecording(clipId: String, sinceMs: Int64?, untilMs: Int64?) -> SessionRecordingPayload? {
         guard !events.isEmpty else { return nil }
@@ -342,12 +406,19 @@ final class GalleryReplaySource: ReplaySource {
             ["type": 2, "data": ["node": document.serialized(), "initialOffset": ["left": 0, "top": 0]],
              "timestamp": JSON(start)],
         ]
-        let shift = start - from
-        while index < events.count {
+        var shift = start - from
+        while true {
+            if index == events.count {
+                guard length > 0 else { break }
+                // Start each loop with the gallery's original page. Applying its
+                // first mutations to the last page would target the wrong nodes.
+                shift += length
+                index = 0
+            }
             let event = events[index]
             let ts = Int64(event["timestamp"]?.int ?? 0) + shift
             if ts >= end { break }
-            if var object = event.object, event["type"]?.int == 3 {
+            if var object = event.object, let type = event["type"]?.int, [4, 2, 3].contains(type) {
                 object["timestamp"] = JSON(ts)
                 out.append(.object(object))
             }

@@ -26,23 +26,41 @@ final class CollectionBudget {
     let maxImageBytes: Int
     private let lock = NSLock()
     private var _store: StateStore?
-    private var sessionId: String?
-    private var bytes = 0
-    private var events = 0
-    private var dropped = 0
-    /// The encoded bytes of the pictures counted for the session.
-    private var imageBytes = 0
-    /// The pictures counted (`ClipPicture.key`), by session: for the
-    /// current one and the one before it, whose last segment is assembled
-    /// and admitted when the next session has begun.
-    private var countedPictures: [String: Set<String>] = [:]
-    /// Pictures not counted yet, carried by clips that are assembled and
-    /// neither admitted nor dropped yet, with how many such clips carry
-    /// each: their bytes are spoken for, so two such clips together cannot
-    /// pass the allowance either.
-    private var heldPictures: [String: (bytes: Int, clips: Int)] = [:]
-    private var heldBytes = 0
-    private var loaded = false
+
+    private final class Usage {
+        let id: String?
+        var bytes = 0
+        var events = 0
+        var dropped = 0
+        var imageBytes = 0
+        var countedPictures = Set<String>()
+        // Pictures carried by clips that have not yet been admitted or
+        // dropped. Clips showing the same picture reserve its bytes once.
+        var heldPictures: [String: (bytes: Int, clips: Int)] = [:]
+        var heldBytes = 0
+
+        init(_ id: String?) { self.id = id }
+
+        func release(_ pictures: [ClipPicture]) {
+            for picture in pictures {
+                guard var hold = heldPictures[picture.key] else { continue }
+                hold.clips -= 1
+                if hold.clips > 0 {
+                    heldPictures[picture.key] = hold
+                } else {
+                    heldPictures[picture.key] = nil
+                    heldBytes -= hold.bytes
+                }
+            }
+        }
+    }
+
+    // The last segment of the previous session can finish after the next
+    // one starts. Only the current session owns the persisted counters.
+    private var current: Usage?
+    private var previous: Usage?
+    private let unscoped = Usage(nil)
+    private var managed = false
 
     init(
         maxBytes: Int = 50 * 1024 * 1024,
@@ -64,7 +82,9 @@ final class CollectionBudget {
         set {
             lock.lock()
             _store = newValue
-            loaded = false
+            current = nil
+            previous = nil
+            managed = false
             lock.unlock()
         }
     }
@@ -76,149 +96,144 @@ final class CollectionBudget {
     /// counted now; a refused one counts none.
     func admit(_ sessionId: String?, bytes: Int, events count: Int = 1, pictures: [ClipPicture] = []) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        switchTo(sessionId)
-        if bytes + self.bytes > maxBytes || events + count > maxEvents {
-            dropped += count
-            letGo(pictures)
-            save()
+        guard let usage = forUpload(sessionId) else { return false }
+        if bytes > maxBytes - usage.bytes || count > maxEvents - usage.events {
+            usage.dropped += count
+            usage.release(pictures)
+            save(usage)
             return false
         }
-        self.bytes += bytes
-        events += count
-        if let session = self.sessionId {
-            for picture in pictures where countedPictures[session, default: []].insert(picture.key).inserted {
-                imageBytes += picture.bytes
-                // Counted: no longer only spoken for, whatever other clip
-                // carries it too.
-                if let hold = heldPictures.removeValue(forKey: picture.key) { heldBytes -= hold.bytes }
+        usage.bytes += bytes
+        usage.events += count
+        if sessionId != nil {
+            for picture in pictures where usage.countedPictures.insert(picture.key).inserted {
+                usage.imageBytes += picture.bytes
+                // Counted: no longer only spoken for, whatever other clip carries it too.
+                if let hold = usage.heldPictures.removeValue(forKey: picture.key) { usage.heldBytes -= hold.bytes }
             }
         }
-        save()
+        save(usage)
         return true
     }
 
     /// Makes `sessionId` the session pictures are counted for.
     func use(_ sessionId: String?) {
         lock.lock(); defer { lock.unlock() }
-        switchTo(sessionId)
+        managed = true
+        if let id = sessionId {
+            _ = select(id)
+        } else if let leaving = current {
+            previous = leaving
+            current = nil
+        }
+    }
+
+    private func select(_ id: String) -> Usage {
+        if let current = current, current.id == id { return current }
+        let next = previous.flatMap { $0.id == id ? $0 : nil } ?? read(id)
+        if current != nil { previous = current }
+        current = next
+        if previous === current { previous = nil }
+        return next
+    }
+
+    private func find(_ id: String?) -> Usage? {
+        guard let id = id else { return unscoped }
+        if current?.id == id { return current }
+        if previous?.id == id { return previous }
+        return nil
+    }
+
+    private func forUpload(_ id: String?) -> Usage? {
+        if let usage = find(id) { return usage }
+        // Without a session manager the first segment selects the session.
+        // With one, refuse clips so old their totals are no longer available.
+        guard !managed, let id = id else { return nil }
+        return select(id)
     }
 
     /// The session pictures are counted for now.
     var currentSession: String? {
         lock.lock(); defer { lock.unlock() }
-        return sessionId
+        return current?.id
     }
 
     /// Whether a picture of `bytes` encoded bytes is kept for the replay
-    /// of the current session: while it still fits what is left of the
-    /// session's image allowance. Asked when a picture has been encoded;
-    /// nothing is counted here.
+    /// of the current session. Nothing is counted until admission.
     func admitImage(bytes: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return sessionId != nil && imageBytes + bytes <= maxImageBytes
+        guard let usage = current else { return false }
+        return bytes <= maxImageBytes - usage.imageBytes
     }
 
-    /// Whether the current session has any of its image allowance left: a
-    /// new picture is copied and encoded only while it has.
     var hasImageAllowance: Bool {
         lock.lock(); defer { lock.unlock() }
-        return sessionId != nil && imageBytes < maxImageBytes
+        guard let usage = current else { return false }
+        return usage.imageBytes < maxImageBytes
     }
 
-    /// Whether a clip of `sessionId` that is being assembled may carry
-    /// `picture`: one counted for the session already, or one that still
-    /// fits its allowance beside the pictures other clips hold. A picture
-    /// that is not counted yet is held until the clip is admitted (`admit`
-    /// counts it) or dropped (`release`). False leaves the picture out of
-    /// the clip, also without a session, which nothing is counted for.
+    /// A picture already counted rides along. A new picture reserves its
+    /// bytes until this clip is admitted or dropped, in its own session.
     func holdImage(_ sessionId: String?, _ picture: ClipPicture) -> Bool {
-        guard let sessionId = sessionId else { return false }
         lock.lock(); defer { lock.unlock() }
-        switchTo(sessionId)
-        if countedPictures[sessionId]?.contains(picture.key) == true { return true }
-        if var hold = heldPictures[picture.key] {
+        guard sessionId != nil, let usage = forUpload(sessionId) else { return false }
+        if usage.countedPictures.contains(picture.key) { return true }
+        if var hold = usage.heldPictures[picture.key] {
             hold.clips += 1
-            heldPictures[picture.key] = hold
+            usage.heldPictures[picture.key] = hold
             return true
         }
-        guard imageBytes + heldBytes + picture.bytes <= maxImageBytes else { return false }
-        heldPictures[picture.key] = (picture.bytes, 1)
-        heldBytes += picture.bytes
+        guard picture.bytes <= maxImageBytes - usage.imageBytes - usage.heldBytes else { return false }
+        usage.heldPictures[picture.key] = (picture.bytes, 1)
+        usage.heldBytes += picture.bytes
         return true
     }
 
-    /// A clip that carries `pictures` is not uploaded (it was dropped, or
-    /// its pictures were taken out of it): they are not counted for it.
-    func release(_ pictures: [ClipPicture]) {
+    /// A clip was dropped, or its pictures were taken out before upload.
+    func release(_ pictures: [ClipPicture], for sessionId: String?) {
         lock.lock(); defer { lock.unlock() }
-        letGo(pictures)
-    }
-
-    /// One clip less carries each of `pictures`. Called with the lock held.
-    private func letGo(_ pictures: [ClipPicture]) {
-        for picture in pictures {
-            guard var hold = heldPictures[picture.key] else { continue }
-            hold.clips -= 1
-            if hold.clips > 0 {
-                heldPictures[picture.key] = hold
-            } else {
-                heldPictures[picture.key] = nil
-                heldBytes -= hold.bytes
-            }
-        }
+        find(sessionId)?.release(pictures)
     }
 
     /// Whether `sessionId` has uploaded any replay.
     func hasUploaded(_ sessionId: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        switchTo(sessionId)
-        return events > 0
+        return (find(sessionId) ?? read(sessionId)).events > 0
     }
 
-    /// The counters of `sessionId`, as session events and health reports
-    /// carry them.
+    /// The counters of `sessionId`, as session events and health reports carry them.
     func snapshot(_ sessionId: String?) -> [String: Int] {
         lock.lock(); defer { lock.unlock() }
-        switchTo(sessionId)
+        let usage = find(sessionId) ?? read(sessionId)
         return [
-            "traceway.collection.bytes": bytes,
-            "traceway.collection.events": events,
-            "traceway.collection.dropped": dropped,
+            "traceway.collection.bytes": usage.bytes,
+            "traceway.collection.events": usage.events,
+            "traceway.collection.dropped": usage.dropped,
             "traceway.collection.max_bytes": maxBytes,
             "traceway.collection.max_events": maxEvents,
-            "traceway.replay.image_bytes": imageBytes,
+            "traceway.replay.image_bytes": usage.imageBytes,
         ]
     }
 
-    private func switchTo(_ sessionId: String?) {
-        if loaded, sessionId == self.sessionId { return }
-        loaded = true
-        // What was counted for the session left is kept until the one after
-        // the next: a clip of it may still come (its last segment).
-        let left = self.sessionId
-        countedPictures = countedPictures.filter { $0.key == sessionId || $0.key == left }
-        self.sessionId = sessionId
-        bytes = 0
-        events = 0
-        dropped = 0
-        imageBytes = 0
-        if let sessionId = sessionId, let saved = _store?.get("budget")?.object,
-           saved["sessionId"]?.string == sessionId {
-            bytes = max(0, saved["bytes"]?.int ?? 0)
-            events = max(0, saved["events"]?.int ?? 0)
-            dropped = max(0, saved["dropped"]?.int ?? 0)
-            imageBytes = max(0, saved["imageBytes"]?.int ?? 0)
+    private func read(_ id: String?) -> Usage {
+        let usage = Usage(id)
+        if let id = id, let saved = _store?.get("budget")?.object, saved["sessionId"]?.string == id {
+            usage.bytes = max(0, saved["bytes"]?.int ?? 0)
+            usage.events = max(0, saved["events"]?.int ?? 0)
+            usage.dropped = max(0, saved["dropped"]?.int ?? 0)
+            usage.imageBytes = max(0, saved["imageBytes"]?.int ?? 0)
         }
+        return usage
     }
 
-    private func save() {
-        guard let sessionId = sessionId else { return }
+    private func save(_ usage: Usage) {
+        guard usage === current, let id = usage.id else { return }
         _store?.set("budget", [
-            "sessionId": .string(sessionId),
-            "bytes": JSON(bytes),
-            "events": JSON(events),
-            "dropped": JSON(dropped),
-            "imageBytes": JSON(imageBytes),
+            "sessionId": .string(id),
+            "bytes": JSON(usage.bytes),
+            "events": JSON(usage.events),
+            "dropped": JSON(usage.dropped),
+            "imageBytes": JSON(usage.imageBytes),
         ])
     }
 }

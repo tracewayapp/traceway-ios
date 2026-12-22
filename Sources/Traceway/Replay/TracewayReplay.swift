@@ -106,7 +106,7 @@ public enum TracewayReplay {
     /// (the previous one ended). A streaming session that ends uploads its
     /// last segment. Segment indexes count from 0 per session and continue
     /// where they stopped when the same id comes back, also after a restart
-    /// of the app.
+    /// of the app. If that counter is damaged, streaming waits for a new id.
     public static func setSession(_ sessionId: String?) {
         ReplayEngine.current?.setSession(sessionId)
     }
@@ -373,15 +373,16 @@ final class ReplayEngine {
         queue.async {
             guard !self.ended, next != self.sessionId else { return }
             if let previous = self.sessionId { self.replay.onSessionEnd(previous) }
-            self.sessionId = next
-            if let next = next {
-                let saved = self.store.get(ReplayEngine.sessionKey)?.object
-                let resumes = saved?["sessionId"]?.string == next
-                self.segmentIndex = resumes ? max(0, saved?["segmentIndex"]?.int ?? 0) : 0
+            let saved = self.store.get(ReplayEngine.sessionKey)?.object
+            let index = saved?["sessionId"]?.string == next ? saved.flatMap(restoredSegmentIndex) : 0
+            if let next = next, let index = index {
+                self.sessionId = next
+                self.segmentIndex = index
                 self.saveSession()
                 self.replay.budget.use(next)
                 self.replay.onSessionStart()
             } else {
+                self.sessionId = nil
                 self.replay.budget.use(nil)
             }
             self.applySettings()
@@ -412,15 +413,7 @@ final class ReplayEngine {
     /// What `TracewayClient.applyReplay` does, with the caller's settings.
     private func applySettings() {
         guard let settings = settings else { return }
-        if let recorder = source as? WireframeRecorder {
-            let stricter = (settings.maskAllInputs && !recorder.maskAllInputs)
-                || settings.images < recorder.imagePolicy
-            recorder.maskAllInputs = settings.maskAllInputs
-            recorder.imagePolicy = settings.images
-            // The recorder dropped the frames it held; clips already made of
-            // them are not uploaded either.
-            if stricter { replay.discardRecorded() }
-        }
+        replay.applyPrivacy(maskAllInputs: settings.maskAllInputs, images: settings.images)
         replay.apply(
             settings.mode,
             maxAgeMs: settings.maxAgeMs,
@@ -539,6 +532,7 @@ final class ReplayEngine {
     }
 
     private func finished() {
+        replay.discardRecorded()
         Log.debug("replay engine stopped")
     }
 

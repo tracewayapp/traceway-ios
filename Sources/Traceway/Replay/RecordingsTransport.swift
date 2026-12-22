@@ -50,14 +50,15 @@ final class RecordingsTransport {
     private struct Batch {
         let segments: [RecordingSegment]
         let bytes: Int
+        let generation: Int
         var attempts = 0
     }
 
     private var batches: [Batch] = []
     private var queuedBytes = 0
-    private var timer: DispatchWorkItem?
+    private var timer: (work: DispatchWorkItem, fromServer: Bool)?
     private var inFlight = false
-    private var generation = 0
+    private let generation = Locked(0)
     private var idleWaiters: [() -> Void] = []
     private var _failedSegments = 0
     private var _sentSegments = 0
@@ -86,33 +87,44 @@ final class RecordingsTransport {
     var sentSegments: Int { queue.sync { _sentSegments } }
     var pending: Int { queue.sync { batches.reduce(0) { $0 + $1.segments.count } } }
 
-    func send(_ segments: [RecordingSegment]) {
+    func send(_ segments: [RecordingSegment], persisting store: StateStore? = nil) {
         guard !segments.isEmpty, url != nil else { return }
+        let generation = self.generation.value
         let bytes = segments.reduce(0) { $0 + $1.bytes }
         queue.async {
+            // Save the next index off the client's queue before uploading.
+            // A kill before the delayed write could otherwise let the next
+            // run overwrite this segment. Recheck consent after the write.
+            if let store = store, store.persistent { store.flush() }
+            guard generation == self.generation.value else { return }
             if self.gate.paused {
                 // Given up as the refused batch was, without a request.
                 self.failed(segments.count)
                 return
             }
-            self.batches.append(Batch(segments: segments, bytes: bytes))
+            self.batches.append(Batch(segments: segments, bytes: bytes, generation: generation))
             self.queuedBytes += bytes
-            while self.queuedBytes > self.maxQueuedBytes, self.batches.count > 1 {
-                let dropped = self.batches.removeFirst()
-                self.queuedBytes -= dropped.bytes
-                self.failed(dropped.segments.count)
-            }
-            self.schedule(afterMs: 0)
+            self.trimQueue()
+            // An in-flight response will either drain the next batch or
+            // schedule its retry. A second timer could skip that delay.
+            if !self.inFlight { self.schedule(afterMs: 0) }
         }
     }
 
     func discard() {
-        queue.async {
-            self.generation += 1
-            self.batches = []
-            self.queuedBytes = 0
-            self.timer?.cancel()
-            self.timer = nil
+        // A flush or compression may already be ahead of us on the queue.
+        // Revoke immediately and enqueue cleanup before admitting new clips.
+        generation.withValue { value in
+            value += 1
+            queue.async {
+                self.batches = []
+                self.queuedBytes = 0
+                // Retry-After also applies to newly masked recordings.
+                if self.timer?.fromServer != true {
+                    self.timer?.work.cancel()
+                    self.timer = nil
+                }
+            }
         }
     }
 
@@ -120,7 +132,12 @@ final class RecordingsTransport {
     /// or waiting to retry.
     func flush(_ completion: @escaping () -> Void) {
         queue.async {
-            self.timer?.cancel()
+            // A flush may skip local backoff, but must respect Retry-After.
+            if self.timer?.fromServer == true {
+                completion()
+                return
+            }
+            self.timer?.work.cancel()
             self.timer = nil
             self.idleWaiters.append(completion)
             self.drain()
@@ -129,13 +146,21 @@ final class RecordingsTransport {
 
     // MARK: - On the transport queue
 
-    private func schedule(afterMs delay: Int) {
+    private func trimQueue() {
+        while queuedBytes > maxQueuedBytes, batches.count > 1 {
+            let dropped = batches.removeFirst()
+            queuedBytes -= dropped.bytes
+            failed(dropped.segments.count)
+        }
+    }
+
+    private func schedule(afterMs delay: Int, fromServer: Bool = false) {
         guard timer == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.timer = nil
             self?.drain()
         }
-        timer = work
+        timer = (work, fromServer)
         queue.asyncAfter(deadline: .now() + .milliseconds(delay), execute: work)
     }
 
@@ -155,7 +180,6 @@ final class RecordingsTransport {
         queuedBytes -= batch.bytes
         batch.attempts += 1
         inFlight = true
-        let generation = self.generation
         let json = JSON.object(["segments": .array(batch.segments.map { $0.toJSON() })]).encodedData()
         var headers = [
             "Content-Type": "application/json",
@@ -166,16 +190,25 @@ final class RecordingsTransport {
             body = compressed
             headers["Content-Encoding"] = "gzip"
         }
+        guard batch.generation == generation.value else {
+            inFlight = false
+            becameIdle()
+            return
+        }
         let sent = batch
         transport.post(url: url, headers: headers, body: body, timeout: 30) { [weak self] result in
             guard let self = self else { return }
             self.queue.async {
                 self.inFlight = false
-                if generation == self.generation, let retryMs = self.outcome(sent, result) {
-                    self.batches.insert(sent, at: 0)
-                    self.queuedBytes += sent.bytes
+                if let retry = self.outcome(sent, result) {
+                    if retry.requeue {
+                        self.batches.insert(sent, at: 0)
+                        self.queuedBytes += sent.bytes
+                        // Newer batches may have filled the queue during this request.
+                        self.trimQueue()
+                    }
                     self.becameIdle()
-                    self.schedule(afterMs: retryMs)
+                    self.schedule(afterMs: retry.delayMs, fromServer: result.retryAfterMs != nil)
                     return
                 }
                 self.drain()
@@ -183,9 +216,15 @@ final class RecordingsTransport {
         }
     }
 
-    /// Nil when the batch is done (sent or given up), else the delay before
-    /// it is tried again.
-    private func outcome(_ batch: Batch, _ result: HTTPResult) -> Int? {
+    /// Retry-After can still delay the next upload after this batch has exhausted its retries.
+    private func outcome(_ batch: Batch, _ result: HTTPResult) -> (delayMs: Int, requeue: Bool)? {
+        let requested = result.retryAfterMs.map { Int(clamping: $0) }
+        if batch.generation != generation.value {
+            // A response can arrive after consent changed. Keep the delay
+            // on this endpoint without putting the revoked batch back.
+            guard result.isTransientFailure else { return nil }
+            return requested.map { ($0, false) }
+        }
         let refused = gate.answered(result.statusCode)
         if result.isSuccess {
             _sentSegments += batch.segments.count
@@ -205,9 +244,9 @@ final class RecordingsTransport {
         }
         if batch.attempts > retryDelaysMs.count {
             failed(batch.segments.count)
-            return nil
+            return requested.map { ($0, false) }
         }
-        return result.retryAfterMs.map { Int(clamping: $0) } ?? retryDelaysMs[batch.attempts - 1]
+        return (requested ?? retryDelaysMs[batch.attempts - 1], true)
     }
 
     private func failed(_ count: Int) {

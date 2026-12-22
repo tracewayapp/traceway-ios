@@ -5,6 +5,13 @@ struct SessionInfo: Equatable {
     let startedAtMs: Int64
 }
 
+/// Recordings are keyed by session and Int32 index. Guessing zero for
+/// a damaged counter overwrites the first file of that session.
+func restoredSegmentIndex(_ stored: [String: JSON]) -> Int? {
+    guard let index = stored["segmentIndex"]?.int, (0..<Int(Int32.max)).contains(index) else { return nil }
+    return index
+}
+
 /// One session per app run, ended `inactivityMs` after the user's last
 /// activity or the app leaving the foreground, whichever came later, or
 /// after `maxDurationMs` in total. A restart or a return from the
@@ -25,6 +32,7 @@ final class SessionManager {
     private let onEnd: (SessionInfo, Int64) -> Void
     private let onStoredEnd: (SessionInfo, Int64) -> Void
     private let now: () -> Int64
+    private let reportingEnabled: () -> Bool
     private let queue: DispatchQueue
 
     private(set) var current: SessionInfo?
@@ -35,6 +43,7 @@ final class SessionManager {
     private var segmentIndex = 0
     private var lastPersistMs: Int64 = 0
     private var timer: DispatchSourceTimer?
+    private var unreported = false
 
     var currentId: String? { current?.id }
 
@@ -43,6 +52,7 @@ final class SessionManager {
         queue: DispatchQueue,
         inactivityMs: Int64 = SessionManager.defaultInactivityMs,
         maxDurationMs: Int64 = SessionManager.defaultMaxDurationMs,
+        reportingEnabled: @escaping () -> Bool = { true },
         now: @escaping () -> Int64 = Clock.nowMs,
         onStart: @escaping (SessionInfo, Bool) -> Void,
         onEnd: @escaping (SessionInfo, Int64) -> Void,
@@ -52,6 +62,7 @@ final class SessionManager {
         self.queue = queue
         self.inactivityMs = inactivityMs
         self.maxDurationMs = maxDurationMs
+        self.reportingEnabled = reportingEnabled
         self.now = now
         self.onStart = onStart
         self.onEnd = onEnd
@@ -80,6 +91,8 @@ final class SessionManager {
     /// The app left the foreground: it may be killed there, so the session
     /// is saved with this time as its end.
     func paused() {
+        // The periodic check may not have run since the session expired.
+        check()
         guard current != nil else { return }
         leftMs = now()
         persist()
@@ -113,7 +126,7 @@ final class SessionManager {
         let idle = nowMs - endOfActivity >= inactivityMs
         let tooLong = nowMs - session.startedAtMs >= maxDurationMs
         guard idle || tooLong else { return }
-        let endedAt = idle ? endOfActivity : nowMs
+        let endedAt = idle ? endOfActivity : session.startedAtMs + maxDurationMs
         current = nil
         store.set(SessionManager.storeKey, nil)
         onEnd(session, endedAt)
@@ -124,20 +137,28 @@ final class SessionManager {
 
     private func open() {
         let nowMs = now()
+        unreported = !reportingEnabled()
         var resumed: SessionInfo?
+        // Keep correlation while reporting is off, but never backdate a
+        // newly reported session to a launch that did not send a start.
         if let stored = store.get(SessionManager.storeKey)?.object,
-           let id = stored["id"]?.string,
-           let startedAt = stored["startedAtMs"]?.int,
-           let lastActivity = stored["lastActivityMs"]?.int {
+           unreported || stored["unreported"]?.bool != true,
+           let id = stored["id"]?.string, !id.isEmpty,
+           let startedAt = stored["startedAtMs"]?.int, startedAt >= 0,
+           let lastActivity = stored["lastActivityMs"]?.int, lastActivity >= startedAt {
             let session = SessionInfo(id: id, startedAtMs: Int64(startedAt))
             let left = stored["leftMs"]?.int.map(Int64.init) ?? Int64(lastActivity)
             let lastSeen = max(Int64(lastActivity), left)
-            if nowMs - lastSeen < inactivityMs, nowMs - Int64(startedAt) < maxDurationMs {
-                resumed = session
-                segmentIndex = stored["segmentIndex"]?.int ?? 0
-            } else if stored["ended"]?.bool != true {
-                // The app was killed in it and not opened again in time.
-                onStoredEnd(session, lastSeen)
+            // After a clock correction a stored session may be in the future.
+            if lastSeen <= nowMs {
+                if let index = restoredSegmentIndex(stored),
+                   nowMs - lastSeen < inactivityMs, nowMs - session.startedAtMs < maxDurationMs {
+                    resumed = session
+                    segmentIndex = index
+                } else if stored["ended"]?.bool != true {
+                    // The app was killed in it and not opened again in time.
+                    onStoredEnd(session, min(lastSeen, session.startedAtMs + maxDurationMs))
+                }
             }
         }
         if resumed == nil { segmentIndex = 0 }
@@ -160,6 +181,7 @@ final class SessionManager {
         ]
         if let left = leftMs, left > lastActivityMs { record["leftMs"] = JSON(left) }
         if ended { record["ended"] = .bool(true) }
+        if unreported { record["unreported"] = .bool(true) }
         store.set(SessionManager.storeKey, .object(record))
     }
 }

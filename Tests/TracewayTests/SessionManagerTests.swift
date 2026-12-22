@@ -61,6 +61,76 @@ final class SessionManagerTests: XCTestCase {
         XCTAssertEqual(m.current?.startedAtMs, 1_000_000 + SessionManager.defaultMaxDurationMs)
     }
 
+    func testLeavingAfterTheIdleTimeoutDoesNotReviveTheSession() throws {
+        let store = StateStore(directory: nil)
+        let m = manager(store)
+        m.start()
+        defer { m.stop() }
+        let first = try XCTUnwrap(m.currentId)
+        let last = clock.now()
+        clock.advance(SessionManager.defaultInactivityMs + 1) // Before the next periodic check.
+        m.paused()
+        XCTAssertNil(m.currentId)
+        XCTAssertNil(store.get("session"))
+        XCTAssertEqual(events, ["start:\(first)", "end:\(first)@\(last)"])
+        m.markActivity()
+        XCTAssertNotEqual(m.currentId, first)
+    }
+
+    func testALateCheckStillEndsAnActiveSessionAtItsDurationLimit() throws {
+        let m = manager(StateStore(directory: nil))
+        m.start()
+        defer { m.stop() }
+        let first = try XCTUnwrap(m.currentId)
+        let limit = clock.now() + SessionManager.defaultMaxDurationMs
+        for _ in 0..<11 {
+            clock.advance(5 * 60_000)
+            m.markActivity()
+        }
+        clock.advance(5 * 60_000 + 20_000)
+        m.markActivity()
+        let next = try XCTUnwrap(m.currentId)
+        XCTAssertEqual(events, ["start:\(first)", "end:\(first)@\(limit)", "start:\(next)"])
+        XCTAssertEqual(m.current?.startedAtMs, clock.now())
+    }
+
+    func testASessionSavedAheadOfTheClockIsNotResumed() throws {
+        let store = StateStore(directory: nil)
+        let first = manager(store)
+        first.start()
+        let id = try XCTUnwrap(first.currentId)
+        _ = first.nextSegmentIndex()
+        first.stop()
+        clock.advance(-600_000)
+        let second = manager(store)
+        second.start()
+        defer { second.stop() }
+        let next = try XCTUnwrap(second.currentId)
+        XCTAssertNotEqual(next, id)
+        XCTAssertEqual(second.nextSegmentIndex(), 0)
+        XCTAssertEqual(events, ["start:\(id)", "start:\(next)"])
+    }
+
+    func testADamagedSegmentCounterCannotOverwriteASavedRecording() throws {
+        let damaged: [JSON?] = [JSON(-1), JSON(0x100000000), .string("broken"), .number(1.5), nil]
+        for index in damaged {
+            let store = StateStore(directory: nil)
+            var session: [String: JSON] = [
+                "id": "earlier", "startedAtMs": JSON(clock.now() - 1000),
+                "lastActivityMs": JSON(clock.now() - 100),
+            ]
+            session["segmentIndex"] = index
+            store.set("session", .object(session))
+            let m = manager(store)
+            m.start()
+            defer { m.stop() }
+            let id = try XCTUnwrap(m.currentId)
+            XCTAssertNotEqual(id, "earlier", "saved index \(String(describing: index))")
+            XCTAssertEqual(m.nextSegmentIndex(), 0)
+            XCTAssertEqual(events.last, "start:\(id)")
+        }
+    }
+
     func testARestartInsideTheInactivityWindowResumesTheSession() throws {
         let store = StateStore(directory: nil)
         let a = manager(store)

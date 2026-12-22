@@ -428,14 +428,27 @@ final class MetricsRecorder {
 
     /// An app-defined distribution, e.g. `checkout.duration`.
     func metric(_ name: String, _ value: Double, dims: [String: Any]? = nil) {
-        guard MetricsRecorder.isCustomName(name), active else { return }
-        locked { aggregator.observe(name, value, dims: MetricsRecorder.customDims(dims)) }
+        guard MetricsRecorder.isCustomName(name) else { return }
+        if !locked({ ready }) {
+            // The caller can change reference-typed values before startup finishes.
+            let labels = MetricsRecorder.customDims(dims)
+            if deferred({ [weak self] in self?.metric(name, value, dims: labels) }) { return }
+        }
+        guard active else { return }
+        let labels = MetricsRecorder.customDims(dims)
+        locked { aggregator.observe(name, value, dims: labels) }
     }
 
     /// An app-defined counter.
     func count(_ name: String, _ n: Double = 1, dims: [String: Any]? = nil) {
-        guard MetricsRecorder.isCustomName(name), active else { return }
-        locked { aggregator.count(name, n, dims: MetricsRecorder.customDims(dims)) }
+        guard MetricsRecorder.isCustomName(name) else { return }
+        if !locked({ ready }) {
+            let labels = MetricsRecorder.customDims(dims)
+            if deferred({ [weak self] in self?.count(name, n, dims: labels) }) { return }
+        }
+        guard active else { return }
+        let labels = MetricsRecorder.customDims(dims)
+        locked { aggregator.count(name, n, dims: labels) }
     }
 
     /// Uploads what was collected; the request itself runs on the upload

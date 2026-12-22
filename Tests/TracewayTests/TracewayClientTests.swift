@@ -3,7 +3,7 @@ import XCTest
 import OpenTelemetryApi
 import OpenTelemetrySdk
 import OpenTelemetryProtocolExporterCommon
-@testable import Traceway
+@_spi(Testing) @testable import Traceway
 
 final class TracewayClientTests: XCTestCase {
     var logs: MemoryLogExporter!
@@ -376,6 +376,29 @@ final class TracewayClientTests: XCTestCase {
 
     // MARK: - Replay
 
+    func testAThrottledLastSegmentIsNotSentAgainAfterShutdown() throws {
+        let http = FakeHTTP { request in
+            request.url.path.hasSuffix("/recordings")
+                ? HTTPResult(statusCode: 429, headers: ["retry-after": "1"])
+                : HTTPResult(statusCode: 200)
+        }
+        let source = FakeReplaySource()
+        let options = TracewayOptions(screenCapture: true, recordAllSessions: true, remoteConfig: false)
+        let client = try start(options, replay: source, transport: http)
+        XCTAssertTrue(eventually { source.isRunning })
+        // The last segment covers a half-open interval. A same-millisecond
+        // shutdown can leave it empty, so give the fake source a frame window.
+        let recordingAt = client.onQueueSync { Clock.nowMs() }
+        XCTAssertTrue(eventually { Clock.nowMs() > recordingAt })
+        client.shutdown()
+        client.awaitStopped(timeout: 5)
+        let transport = client.replay.transport
+        XCTAssertEqual(http.requests.filter { $0.url.path.hasSuffix("/recordings") }.count, 1)
+        Thread.sleep(forTimeInterval: 1.15)
+        XCTAssertEqual(http.requests.filter { $0.url.path.hasSuffix("/recordings") }.count, 1)
+        XCTAssertEqual(transport.pending, 0)
+    }
+
     func testAnExceptionUploadsItsReplayClip() throws {
         let source = FakeReplaySource()
         let client = try start(TracewayOptions(screenCapture: true), replay: source)
@@ -492,6 +515,29 @@ final class TracewayClientTests: XCTestCase {
         try JSON.object(state).encodedData().write(to: file)
     }
 
+    func testTighteningMaskingWhileDetachedDropsClipsInFlight() throws {
+        let source = ClipSource()
+        let gate = DispatchSemaphore(value: 0)
+        source.gate = gate
+        let client = try start(TracewayOptions(screenCapture: true, remoteConfig: false), replay: source)
+        client.onQueueSync {
+            client.control.applyRemote(["replay": ["maskAllInputs": false]])
+            client.applyReplay()
+            XCTAssertTrue(client.replay.flush(lookbackMs: 30_000, exceptionId: "before"))
+        }
+        XCTAssertTrue(eventually { source.captures.count == 1 })
+        client.attachReplaySource(nil)
+        client.onQueueSync {
+            XCTAssertNil(client.screenRecorder)
+            client.control.applyRemote(["replay": ["maskAllInputs": true]])
+            client.applyReplay()
+        }
+        source.gate = nil
+        gate.signal()
+        client.flush(timeout: 5)
+        XCTAssertTrue(server.segments.isEmpty)
+    }
+
     func testGoingToTheBackgroundSendsTheSessionsCounters() throws {
         let client = try start(TracewayOptions(remoteConfig: false))
         let session = try XCTUnwrap(client.currentSessionId)
@@ -518,6 +564,27 @@ final class TracewayClientTests: XCTestCase {
         XCTAssertEqual(logs.events("traceway.session.update").map { $0.int("traceway.collection.events") }, [3, 5])
     }
 
+    func testAFlushUpdatesTheSessionWhenOnlyTheUserChanged() throws {
+        let client = try start(TracewayOptions(screenCapture: false, remoteConfig: false))
+        let session = try XCTUnwrap(client.currentSessionId)
+        client.setAttribute("user.id", "ada")
+        client.setAttribute("plan", "basic")
+        client.flush(timeout: 5)
+        client.flush(timeout: 5)
+        let signedIn = logs.events("traceway.session.update")
+        XCTAssertEqual(signedIn.count, 1)
+        XCTAssertEqual(signedIn.first?.string("session.id"), session)
+        XCTAssertEqual(signedIn.first?.string("user.id"), "ada")
+        XCTAssertEqual(signedIn.first?.string("plan"), "basic")
+
+        client.removeAttribute("user.id")
+        client.flush(timeout: 5)
+        let updates = logs.events("traceway.session.update")
+        XCTAssertEqual(updates.count, 2)
+        XCTAssertNil(updates.last?.string("user.id"))
+        XCTAssertEqual(updates.last?.string("plan"), "basic")
+    }
+
     func testTheNextLaunchEndsASessionTheSystemKilledWithItsOwnCountersAndAttributes() throws {
         let dir = temporaryDirectory().appendingPathComponent("traceway_v2")
         var client = try start(TracewayOptions(attributes: ["fm.run": "first"], remoteConfig: false), stateDirectory: dir)
@@ -535,7 +602,8 @@ final class TracewayClientTests: XCTestCase {
         try ageStoredSession(dir, by: away)
         logs = MemoryLogExporter()
 
-        client = try start(TracewayOptions(attributes: ["fm.run": "second"], remoteConfig: false), stateDirectory: dir)
+        client = try start(TracewayOptions(attributes: ["fm.run": "second", "user.id": "new-user"],
+                                            remoteConfig: false), stateDirectory: dir)
         XCTAssertNotEqual(client.currentSessionId, session)
         client.flush(timeout: 5)
         let ends = logs.events("session.end").filter { $0.string("session.id") == session }
@@ -545,6 +613,7 @@ final class TracewayClientTests: XCTestCase {
         XCTAssertEqual(end.int("traceway.collection.bytes"), 4096)
         XCTAssertEqual(end.int("traceway.session.started_at").map(Int64.init), startedAt - away)
         XCTAssertEqual(end.string("fm.run"), "first", "the attributes the killed session had")
+        XCTAssertNil(end.string("user.id"))
         // It ended when the app left the foreground, not when it was opened again.
         let endedAt = Int64(end.timestamp.timeIntervalSince1970 * 1000)
         XCTAssertLessThan(abs(endedAt - (pausedAt - away)), 2000)
@@ -553,6 +622,23 @@ final class TracewayClientTests: XCTestCase {
         let next = try XCTUnwrap(records.firstIndex { $0.eventName == "session.start" })
         XCTAssertLessThan(try XCTUnwrap(records.firstIndex { $0.eventName == "session.end" && $0.string("session.id") == session }), next)
         XCTAssertEqual(records[next].string("fm.run"), "second")
+        XCTAssertEqual(records[next].string("user.id"), "new-user")
+    }
+
+    func testShutdownEndsAnExpiredSessionAtItsLastActivityBeforeTheNextTimerTick() throws {
+        var options = TracewayOptions(remoteConfig: false)
+        options.sessionInactivityTimeoutMs = 1000
+        let client = try start(options)
+        let session = try XCTUnwrap(client.currentSessionId)
+        let idleSince = Clock.nowMs()
+        // The 30-second periodic check has not fired yet.
+        Thread.sleep(forTimeInterval: 1.1)
+        client.shutdown()
+        let ends = logs.events("session.end")
+        XCTAssertEqual(ends.count, 1)
+        let end = try XCTUnwrap(ends.first)
+        XCTAssertEqual(end.string("session.id"), session)
+        XCTAssertLessThanOrEqual(Clock.ms(end.timestamp), idleSince + 1)
     }
 
     func testAShutDownSessionIsNotEndedAgainByTheNextLaunch() throws {
@@ -584,6 +670,19 @@ final class TracewayClientTests: XCTestCase {
         XCTAssertEqual(logs.events("session.start").count, 1)
     }
 
+    func testEnablingSessionRecordsDoesNotReportAnEarlierOptedOutSession() throws {
+        let dir = temporaryDirectory().appendingPathComponent("traceway_v2")
+        var client = try start(TracewayOptions(sessions: false, remoteConfig: false), stateDirectory: dir)
+        let unreported = try XCTUnwrap(client.currentSessionId)
+        client.flush(timeout: 5)
+        client.killForTesting()
+        try ageStoredSession(dir, by: 20 * 60_000)
+        client = try start(TracewayOptions(remoteConfig: false), stateDirectory: dir)
+        client.flush(timeout: 5)
+        XCTAssertFalse(logs.events("session.end").contains { $0.string("session.id") == unreported })
+        XCTAssertEqual(logs.events("session.start").count, 1)
+    }
+
     func testWithoutSessionRecordsNothingIsSentForAKilledSession() throws {
         let dir = temporaryDirectory().appendingPathComponent("traceway_v2")
         var client = try start(TracewayOptions(sessions: false, remoteConfig: false), stateDirectory: dir)
@@ -595,6 +694,55 @@ final class TracewayClientTests: XCTestCase {
         client = try start(TracewayOptions(sessions: false, remoteConfig: false), stateDirectory: dir)
         client.flush(timeout: 5)
         XCTAssertTrue(logs.records.filter { ($0.eventName ?? "").contains("session") }.isEmpty)
+    }
+
+    func testResumingWithReportingOffDoesNotLaterReportTheOptedOutActivity() throws {
+        let dir = temporaryDirectory().appendingPathComponent("traceway_v2")
+        var client = try start(TracewayOptions(remoteConfig: false), stateDirectory: dir)
+        let session = try XCTUnwrap(client.currentSessionId)
+        client.setAttribute("user.id", "ada")
+        client.flush(timeout: 5)
+        client.killForTesting()
+
+        try ageStoredSession(dir, by: 60_000)
+        logs = MemoryLogExporter()
+        client = try start(TracewayOptions(sessions: false, remoteConfig: false), stateDirectory: dir)
+        XCTAssertEqual(client.currentSessionId, session)
+        client.flush(timeout: 5)
+        client.killForTesting()
+
+        try ageStoredSession(dir, by: 20 * 60_000)
+        client = try start(TracewayOptions(remoteConfig: false), stateDirectory: dir)
+        client.flush(timeout: 5)
+        XCTAssertNotEqual(client.currentSessionId, session)
+        XCTAssertTrue(logs.events("session.end").isEmpty)
+        XCTAssertTrue(logs.events("traceway.session.update").isEmpty)
+        XCTAssertEqual(logs.events("session.start").count, 1)
+    }
+
+    func testEnablingSessionRecordsOnAQuickRestartStartsAtOptIn() throws {
+        let dir = temporaryDirectory().appendingPathComponent("traceway_v2")
+        let disabled = TracewayOptions(sessions: false, remoteConfig: false)
+        var client = try start(disabled, stateDirectory: dir)
+        let unreported = try XCTUnwrap(client.currentSessionId)
+        client.flush(timeout: 5)
+        client.killForTesting()
+        client = try start(disabled, stateDirectory: dir)
+        XCTAssertEqual(client.currentSessionId, unreported)
+        client.flush(timeout: 5)
+        client.killForTesting()
+        try ageStoredSession(dir, by: 60_000)
+
+        let enabledAt = Clock.nowMs()
+        client = try start(TracewayOptions(remoteConfig: false), stateDirectory: dir)
+        client.flush(timeout: 5)
+        XCTAssertNotEqual(client.currentSessionId, unreported)
+        let start = try XCTUnwrap(logs.events("session.start").first)
+        let startedAt = try XCTUnwrap(start.int("traceway.session.started_at"))
+        XCTAssertGreaterThanOrEqual(Int64(startedAt), enabledAt)
+        XCTAssertEqual(start.string("session.id"), client.currentSessionId)
+        XCTAssertTrue(logs.events("session.end").isEmpty)
+        XCTAssertTrue(logs.events("traceway.session.update").isEmpty)
     }
 
     func testAHardCrashFromTheLastRunIsReportedOnStart() throws {
@@ -647,11 +795,12 @@ final class TracewayClientTests: XCTestCase {
         0x100123
         """.write(to: crashDir.appendingPathComponent("crash-1.tw"), atomically: true, encoding: .utf8)
 
-        let client = try start(stateDirectory: state)
+        let client = try start(TracewayOptions(attributes: ["user.id": "new-user"]), stateDirectory: state)
         client.flush(timeout: 5)
         let crash = try XCTUnwrap(logs.events("exception").first)
         XCTAssertEqual(crash.attributes["traceway.previous_run"], .bool(true))
         XCTAssertNil(crash.attributes["session.id"], "not this run's session")
+        XCTAssertNil(crash.attributes["user.id"])
         XCTAssertNotNil(client.currentSessionId)
         XCTAssertEqual(crash.string("traceway.replay.status"), "buffer_unavailable")
         XCTAssertTrue(logs.events("traceway.trigger.fired").isEmpty, "no trigger of this run fires for it")

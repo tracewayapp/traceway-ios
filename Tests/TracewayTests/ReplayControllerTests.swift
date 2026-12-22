@@ -415,6 +415,42 @@ final class ReplayControllerTests: XCTestCase {
         XCTAssertTrue(http.requests.isEmpty)
     }
 
+    func testOffAndBackOnInvalidatesAClipStillBeingAssembled() {
+        checkOffAndBackOn(detached: false)
+    }
+
+    func testOffAndBackOnWhileDetachedInvalidatesAClipStillBeingAssembled() {
+        checkOffAndBackOn(detached: true)
+    }
+
+    private func checkOffAndBackOn(detached: Bool) {
+        let source = ClipSource()
+        let gate = DispatchSemaphore(value: 0)
+        source.gate = gate
+        let c = controller()
+        onQueue {
+            c.attach(source)
+            c.apply(.buffer, maxAgeMs: 600_000)
+            XCTAssertTrue(c.flush(lookbackMs: 30_000, exceptionId: "before"))
+        }
+        XCTAssertTrue(eventually { source.captures.count == 1 })
+        let clears = source.clears
+        onQueue {
+            if detached { c.attach(nil) }
+            c.apply(.off, maxAgeMs: 600_000)
+            c.apply(.buffer, maxAgeMs: 600_000)
+            if detached { c.attach(source) }
+        }
+        source.gate = nil
+        gate.signal()
+        XCTAssertTrue(drain(c))
+        XCTAssertTrue(http.requests.isEmpty)
+        XCTAssertGreaterThan(source.clears, clears)
+        XCTAssertTrue(onQueue { c.flush(lookbackMs: 30_000, exceptionId: "after") })
+        XCTAssertTrue(drain(c))
+        XCTAssertEqual(uploaded().map { $0["exceptionId"] }, ["after"])
+    }
+
     func testAClipBeingAssembledWhenMaskingGotStricterIsNotUploaded() {
         let source = ClipSource()
         let gate = DispatchSemaphore(value: 0)
