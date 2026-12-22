@@ -320,10 +320,24 @@ final class JourneyDriver {
     /// need the element to still be there when the finger lands).
     private func tap(_ id: String, step: Int, knownFrame: CGRect? = nil) {
         guard var frame = knownFrame ?? resolveFrame(id) else { return }
-        if let inner = lastScene?.switches[id], frame.contains(CGPoint(x: inner.midX, y: inner.midY)) { frame = inner }
+        let inForm = JourneyDriver.containers(for: id).vertical == "fm-checkout-form"
+        let screen = CGRect(x: 0, y: 0, width: device.width, height: device.height)
+        func point(_ frame: CGRect) -> CGPoint? {
+            var target = frame
+            if let inner = lastScene?.switches[id], frame.contains(CGPoint(x: inner.midX, y: inner.midY)) {
+                target = inner
+            }
+            var area: CGRect?
+            if inForm, let now = lastScene {
+                area = visibleArea(of: now.ids["fm-checkout-form"] ?? screen, bars: bars(for: id, in: now),
+                                   keyboardTop: now.keyboard?.minY)
+            }
+            return Step.tapPoint(in: target, on: screen, visibleArea: area)
+        }
+
         // The keyboard's window reaches the bottom of the screen (its
         // accessibility frame stops above the home indicator area).
-        if let keyboard = lastScene?.keyboard, frame.midY >= keyboard.minY {
+        if !inForm, let keyboard = lastScene?.keyboard, frame.midY >= keyboard.minY {
             // The keyboard covers it (a tab after typing): a short drag down on
             // the screen above the keyboard dismisses it, as a user would.
             let x = keyboard.midX
@@ -332,13 +346,21 @@ final class JourneyDriver {
                                    withVelocity: XCUIGestureVelocity(rawValue: 700), thenHoldForDuration: 0.35)
             lastGestureEndMs = FMClock.nowMs()
             note("tap \(id): under the keyboard, keyboard dismissed with a drag first")
-            if let again = resolveFrame(id) { frame = again }
+            guard let again = resolveFrame(id) else { return }
+            frame = again
         }
-        // The middle of the part that is on screen.
-        let screen = CGRect(x: 0, y: 0, width: device.width, height: device.height)
-        let onScreen = device.width > 0 ? frame.intersection(screen) : frame
-        let target = onScreen.isNull || onScreen.isEmpty ? frame : onScreen
-        let center = CGPoint(x: target.midX, y: target.midY)
+        // A downward keyboard dismissal can move the expiry field behind a
+        // tab. Drag the form towards the field instead, then check it again.
+        var center = point(frame)
+        if inForm, center == nil {
+            guard let moved = reveal(id) else { return }
+            center = point(moved)
+        }
+        guard let center else {
+            flags.insert("reveal-failed")
+            note("tap \(id): no visible tap point")
+            return
+        }
         let started = FMClock.nowMs()
         coordinate(center).tap()
         action("tap", step: step, id: id, start: started, point: center)
@@ -348,10 +370,12 @@ final class JourneyDriver {
             // A toggle that did not change (seen once in six smoke runs, with a
             // keyboard up): one more tap, noted.
             Thread.sleep(forTimeInterval: 0.3)
-            if let after = scene().switchValues[id], after == before {
+            let now = scene()
+            if now.switchValues[id] == before, let updated = now.ids[id], let retry = point(updated) {
                 note("tap \(id): the switch stayed \(before), tapped again")
-                coordinate(center).tap()
-                action("tap", step: step, id: id, start: FMClock.nowMs(), point: center)
+                let retryStart = FMClock.nowMs()
+                coordinate(retry).tap()
+                action("tap", step: step, id: id, start: retryStart, point: retry)
             }
         }
     }

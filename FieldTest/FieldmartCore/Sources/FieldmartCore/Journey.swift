@@ -282,6 +282,17 @@ public struct Step: Decodable {
         platforms.map { $0.contains(platform) } ?? true
     }
 
+    /// A tap goes to the centre of the on-screen part of the element.
+    /// A scroll view may have a smaller usable area due to bars or a keyboard.
+    /// Return nil if the driver needs to scroll before it can tap.
+    public static func tapPoint(in frame: CGRect, on screen: CGRect, visibleArea: CGRect? = nil) -> CGPoint? {
+        let target = screen.isEmpty ? frame : frame.intersection(screen)
+        guard !target.isEmpty else { return nil }
+        let center = CGPoint(x: target.midX, y: target.midY)
+        if let visibleArea, !visibleArea.contains(center) { return nil }
+        return center
+    }
+
     /// A date value: `+14d` (days from `start`), else `yyyy-MM-dd`.
     public static func dayOffset(_ value: String) -> Int? {
         let trimmed = value.trimmingCharacters(in: .whitespaces)

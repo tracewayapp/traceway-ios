@@ -66,6 +66,36 @@ final class JourneyTests: XCTestCase {
         XCTAssertTrue(journey.ids.contains("fm-checkout-name"))
     }
 
+    func testExpiryFieldUnderTheTabBarNeedsAnotherScroll() {
+        let screen = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let form = CGRect(x: 0, y: 100, width: 440, height: 773)
+        // S8 step 112. After the keyboard closed, the old tap at (122, 915.7)
+        // selected Markets. Only the field's location after scrolling is safe.
+        let expiry = CGRect(x: 32, y: 895.7, width: 180, height: 40)
+        XCTAssertNil(Step.tapPoint(in: expiry, on: screen, visibleArea: form))
+        let moved = expiry.offsetBy(dx: 0, dy: -449)
+        let point = Step.tapPoint(in: moved, on: screen, visibleArea: form)
+        XCTAssertEqual(point, CGPoint(x: moved.midX, y: moved.midY))
+    }
+
+    func testTapRejectsCoveredAndOffscreenFields() {
+        let screen = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let aboveKeyboard = CGRect(x: 0, y: 100, width: 440, height: 520)
+        let field = CGRect(x: 32, y: 600, width: 180, height: 40)
+        XCTAssertNil(Step.tapPoint(in: field, on: screen, visibleArea: aboveKeyboard))
+        XCTAssertNil(Step.tapPoint(in: field.offsetBy(dx: 0, dy: -540), on: screen, visibleArea: aboveKeyboard))
+        XCTAssertNil(Step.tapPoint(in: field.offsetBy(dx: 0, dy: 400), on: screen))
+        XCTAssertNil(Step.tapPoint(in: .zero, on: screen))
+    }
+
+    func testTapCanStillSelectATabAndUsesTheOnscreenPartOfAControl() {
+        let screen = CGRect(x: 0, y: 0, width: 440, height: 956)
+        let tab = CGRect(x: 101, y: 877, width: 84, height: 54)
+        XCTAssertEqual(Step.tapPoint(in: tab, on: screen), CGPoint(x: 143, y: 904))
+        let clipped = CGRect(x: -60, y: 300, width: 100, height: 40)
+        XCTAssertEqual(Step.tapPoint(in: clipped, on: screen), CGPoint(x: 20, y: 320))
+    }
+
     func testTiming() {
         let timing = StepTiming(index: 3, action: "tap", dueEpochMs: 1000, startEpochMs: 2600, endEpochMs: 2700)
         XCTAssertEqual(timing.lateMs, 1600)
