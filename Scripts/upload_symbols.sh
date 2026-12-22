@@ -136,9 +136,11 @@ while IFS= read -r dwarf; do
     continue
   fi
   echo "traceway: uploading $name"
+  escaped_dwarf="${dwarf//\\/\\\\}"
+  escaped_dwarf="${escaped_dwarf//\"/\\\"}"
   status="$(curl -sS --connect-timeout 15 --max-time 600 --speed-time 60 --speed-limit 1 \
     --retry 2 --retry-connrefused --retry-max-time 120 -o /dev/null -w '%{http_code}' \
-    -H "Authorization: Bearer $token" -F "files=@$dwarf" "$upload_url" || true)"
+    -H "Authorization: Bearer $token" -F "files=@\"$escaped_dwarf\"" "$upload_url" || true)"
   case "$status" in
     2??) count=$((count + 1)) ;;
     401|403) warn "upload of $name rejected (HTTP $status): check TRACEWAY_UPLOAD_TOKEN" ;;

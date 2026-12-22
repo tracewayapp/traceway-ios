@@ -1303,7 +1303,16 @@ final class WireframeCapture {
         let raw = attributedText?.string ?? WireframeCSS.capped(view.text ?? "")
         var children: [VNode] = []
         if !raw.isEmpty {
-            let masked = view.isEditable && maskAllInputs ? WireframeCSS.mask(raw) : raw
+            let secure = view.isSecureTextEntry
+            let maskTyped = view.isEditable && maskAllInputs
+            let masked: String
+            if secure {
+                masked = String(repeating: "\u{2022}", count: raw.count)
+            } else if maskTyped {
+                masked = WireframeCSS.mask(raw)
+            } else {
+                masked = raw
+            }
             if let visible = shown(masked, p.box, s) {
                 let font: UIFont = view.font ?? UIFont.systemFont(ofSize: 12)
                 let color = WireframeCapture.color(view.textColor ?? UIColor.label, traits)
@@ -1321,9 +1330,8 @@ final class WireframeCapture {
                 textStyle += "line-height:\(lineHeight);"
                 if align != "left" || rtl { textStyle += "text-align:\(align);" }
                 if rtl { textStyle += "direction:rtl;" }
-                let maskTyped = view.isEditable && maskAllInputs
-                let content = runs(attributedText, font: font, color: color, traits: traits, owner: view,
-                                   masked: maskTyped || privacy(p.box, s) == .mask)
+                let content = secure ? nil : runs(attributedText, font: font, color: color, traits: traits, owner: view,
+                                                  masked: maskTyped || privacy(p.box, s) == .mask)
                 let text: [VNode]
                 switch content {
                 case .spans(let spans)?:

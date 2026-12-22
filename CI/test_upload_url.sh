@@ -58,3 +58,21 @@ printf '%s\n' "$output" | grep -q '^warning: traceway: upload of .* failed: .* d
 [ "$(wc -l < "$fake/calls" | tr -d ' ')" = 1 ] || fail 'The other dSYM was tried after the server did not answer'
 printf '%s\n' "$output" | grep -q '^warning: traceway: 1 more dSYM binary(ies) not uploaded' \
     || fail 'No warning for the dSYM that was not tried'
+
+# Paths containing commas and semicolons must be quoted for curl -F so curl
+# does not treat ',' or ';' as form parameter separators.
+special_dir="$dsym_dir/dir,with;special/App.dSYM/Contents/Resources/DWARF"
+mkdir -p "$special_dir"
+touch "$special_dir/App"
+special_fake=$(mktemp -d)
+trap 'rm -rf "$dsym_dir" "$fake" "$special_fake"' EXIT
+cat > "$special_fake/curl" <<'CURL'
+#!/bin/sh
+printf '%s\n' "$@" >> "$(dirname "$0")/args"
+printf '200'
+CURL
+chmod +x "$special_fake/curl"
+output=$(PATH="$special_fake:$PATH" CONFIGURATION=Release Scripts/upload_symbols.sh \
+    --token t --dsym-dir "$dsym_dir/dir,with;special" --url 'http://localhost:9' 2>&1)
+grep -Fxq "files=@\"$special_dir/App\"" "$special_fake/args" \
+    || fail "curl -F did not quote path with comma/semicolon: $(cat "$special_fake/args")"

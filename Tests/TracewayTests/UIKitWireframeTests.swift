@@ -281,15 +281,25 @@ final class UIKitWireframeTests: WireframeViewTestCase {
         let terms = UITextView(frame: CGRect(x: 10, y: 230, width: 300, height: 60))
         terms.text = "public terms"
         terms.isEditable = false
-        show(empty, typed, secure, notes, terms)
+        let secureNotes = UITextView(frame: CGRect(x: 10, y: 300, width: 300, height: 60))
+        secureNotes.isSecureTextEntry = true
+        secureNotes.text = "topsecret"
+        let secureReadOnly = UITextView(frame: CGRect(x: 10, y: 370, width: 300, height: 60))
+        secureReadOnly.isSecureTextEntry = true
+        secureReadOnly.isEditable = false
+        secureReadOnly.attributedText = NSAttributedString(string: "pin1234", attributes: [
+            .foregroundColor: UIColor.systemRed,
+        ])
+        show(empty, typed, secure, notes, terms, secureNotes, secureReadOnly)
 
         var texts = allTexts(try screen())
         XCTAssertTrue(texts.contains("Email address"))
         XCTAssertTrue(texts.contains("**** ***"), "\(texts)")
         XCTAssertTrue(texts.contains(String(repeating: "\u{2022}", count: 7)))
+        XCTAssertTrue(texts.contains(String(repeating: "\u{2022}", count: 9)))
         XCTAssertTrue(texts.contains("******* *****"))
         XCTAssertTrue(texts.contains("public terms"))
-        for secret in ["jane doe", "hunter2", "private notes"] {
+        for secret in ["jane doe", "hunter2", "private notes", "topsecret", "pin1234"] {
             XCTAssertFalse(texts.contains(secret), secret)
         }
 
@@ -298,6 +308,9 @@ final class UIKitWireframeTests: WireframeViewTestCase {
         XCTAssertTrue(texts.contains("jane doe"))
         XCTAssertTrue(texts.contains("private notes"))
         XCTAssertFalse(texts.contains("hunter2"), "a secure field is never shown")
+        XCTAssertFalse(texts.contains("topsecret"), "a secure text view is never shown")
+        XCTAssertFalse(texts.contains("pin1234"), "a non-editable secure text view is never shown")
+        XCTAssertTrue(texts.contains(String(repeating: "\u{2022}", count: 9)))
     }
 
     func test11TurningInputMaskingOnDropsTheFramesThatShowWhatWasTyped() throws {

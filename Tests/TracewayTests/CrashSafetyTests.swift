@@ -443,6 +443,106 @@ final class CrashSafetyTests: XCTestCase {
         XCTAssertEqual(counts.count, 1)
     }
 
+    func testSignalStackWalkStripsPACBitsEmitsLRAndAcceptsEightByteAlignedFP() {
+        let iosMask = SignalStackWalk.arm64iOSPACMask
+        let macMask = SignalStackWalk.arm64PACMask
+        // PAC signature bits in upper bits are stripped cleanly on arm64e.
+        let rawPC: UInt = 0xab12_0001_0456_7890
+        let rawLR: UInt = 0xcd34_0001_0456_8000
+        let rawSavedLR1: UInt = 0xef56_0001_0456_9000
+        let rawSavedLR2: UInt = 0x9988_0001_0456_a000
+        XCTAssertEqual(SignalStackWalk.stripAddress(rawPC, mask: iosMask), 0x0000_0001_0456_7890)
+        XCTAssertEqual(SignalStackWalk.stripAddress(0xab12_0001_0456_7890, mask: macMask), 0x0000_0001_0456_7890)
+        // Frame pointer alignment accepts 8-byte aligned pointers (e.g. 0x1008)
+        // and rejects unaligned or non-increasing pointers.
+        XCTAssertTrue(SignalStackWalk.isValidNextFramePointer(0x1008, previous: 0))
+        XCTAssertTrue(SignalStackWalk.isValidNextFramePointer(0x1010, previous: 0x1008))
+        XCTAssertFalse(SignalStackWalk.isValidNextFramePointer(0x1004, previous: 0))
+        XCTAssertFalse(SignalStackWalk.isValidNextFramePointer(0x1008, previous: 0x1008))
+        XCTAssertFalse(SignalStackWalk.isValidNextFramePointer(0x1000, previous: 0x1008))
+        XCTAssertFalse(SignalStackWalk.isValidNextFramePointer(0, previous: 0))
+
+        // Leaf crash: LR differs from first savedLR on stack; 8-byte aligned FP chain.
+        let framesMap: [UInt: (savedFP: UInt, savedLR: UInt)] = [
+            0x2008: (savedFP: 0x2018, savedLR: rawSavedLR1),
+            0x2018: (savedFP: 0, savedLR: rawSavedLR2),
+        ]
+        var emitted: [UInt] = []
+        SignalStackWalk.emitFrames(
+            pc: rawPC,
+            lr: rawLR,
+            fp: 0x2008,
+            mask: iosMask,
+            readRecord: { framesMap[$0] },
+            emit: { emitted.append($0) }
+        )
+        XCTAssertEqual(emitted, [
+            0x0000_0001_0456_7890,
+            0x0000_0001_0456_8000,
+            0x0000_0001_0456_9000,
+            0x0000_0001_0456_a000,
+        ])
+
+        // Non-leaf crash: LR matches first savedLR (even with different PAC tags) -> no duplicate frame.
+        let dupMap: [UInt: (savedFP: UInt, savedLR: UInt)] = [
+            0x3008: (savedFP: 0x3020, savedLR: 0x7777_0001_0456_8000),
+            0x3020: (savedFP: 0, savedLR: rawSavedLR2),
+        ]
+        var deduped: [UInt] = []
+        SignalStackWalk.emitFrames(
+            pc: rawPC,
+            lr: rawLR,
+            fp: 0x3008,
+            mask: iosMask,
+            readRecord: { dupMap[$0] },
+            emit: { deduped.append($0) }
+        )
+        XCTAssertEqual(deduped, [
+            0x0000_0001_0456_7890,
+            0x0000_0001_0456_8000,
+            0x0000_0001_0456_a000,
+        ])
+
+        // fp == 0: safely emits stripped pc and lr without walking or calling backtrace().
+        var noFP: [UInt] = []
+        SignalStackWalk.emitFrames(
+            pc: rawPC,
+            lr: rawLR,
+            fp: 0,
+            mask: iosMask,
+            readRecord: { _ in XCTFail("must not read when fp == 0"); return nil },
+            emit: { noFP.append($0) }
+        )
+        XCTAssertEqual(noFP, [0x0000_0001_0456_7890, 0x0000_0001_0456_8000])
+
+        // lr == pc after stripping -> emitted only once.
+        var sameLR: [UInt] = []
+        SignalStackWalk.emitFrames(
+            pc: rawPC,
+            lr: 0x1122_0001_0456_7890,
+            fp: 0,
+            mask: iosMask,
+            readRecord: { _ in nil },
+            emit: { sameLR.append($0) }
+        )
+        XCTAssertEqual(sameLR, [0x0000_0001_0456_7890])
+    }
+
+    func testLogDebugEnabledIsSynchronizedUnderConcurrentReadsAndWrites() {
+        let previous = Log.debugEnabled
+        defer { Log.debugEnabled = previous }
+        DispatchQueue.concurrentPerform(iterations: 64) { i in
+            for j in 0..<200 {
+                Log.debugEnabled = (i + j) % 2 == 0
+                _ = Log.debugEnabled
+            }
+        }
+        Log.debugEnabled = false
+        XCTAssertFalse(Log.debugEnabled)
+        Log.debugEnabled = true
+        XCTAssertTrue(Log.debugEnabled)
+    }
+
     /// CONTRACT §14's hooks with everything broken inside: a unified log
     /// that cannot be read, a main thread whose stack cannot be taken,
     /// MetricKit payloads of any shape, state files nobody can read, lines
@@ -561,10 +661,11 @@ final class CrashSafetyTests: XCTestCase {
         let records = UnsafeMutableRawPointer.allocate(byteCount: 64, alignment: 16)
         defer { records.deallocate() }
         let words = records.bindMemory(to: UInt.self, capacity: 8)
-        words[0] = UInt(bitPattern: records.advanced(by: 32))
+        // Second record is 8-byte aligned (offset 24), verifying relaxed alignment.
+        words[0] = UInt(bitPattern: records.advanced(by: 24))
         words[1] = 0xaaa0
-        words[4] = 0
-        words[5] = 0xbbb0
+        words[3] = 0
+        words[4] = 0xbbb0
         SignalHandler.writeFrameChainForTesting(fd, framePointer: UInt(bitPattern: records))
         close(fd)
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), "0xaaa0\n0xbbb0\n")

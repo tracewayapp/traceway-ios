@@ -98,11 +98,10 @@ enum Gzip {
                     }
                     return s
                 }
-                if status == Z_STREAM_END { break }
-                if status < 0 { return nil }
-                if status == Z_OK, stream.avail_in == 0 { break }
+                if status == Z_STREAM_END { return output }
+                if status != Z_OK { return nil }
+                if stream.avail_in == 0 && stream.avail_out > 0 { return nil }
             }
-            return output
         }
     }
 }

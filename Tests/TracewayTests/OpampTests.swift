@@ -271,6 +271,8 @@ final class OpampClientTests: XCTestCase {
         onRemoteConfig: ((RemoteConfig) -> ApplyResult)? = nil,
         onInstanceUidChange: (([UInt8]) -> Void)? = nil,
         onStopped: ((Int) -> Void)? = nil,
+        onConnected: (() -> Void)? = nil,
+        onUnsupported: (() -> Void)? = nil,
         defaultPollIntervalMs: Int64 = 300_000,
         requestTimeout: TimeInterval = 2
     ) -> OpampClient {
@@ -287,6 +289,8 @@ final class OpampClientTests: XCTestCase {
             appliedConfigHash: appliedConfigHash,
             onInstanceUidChange: onInstanceUidChange,
             onStopped: onStopped,
+            onConnected: onConnected,
+            onUnsupported: onUnsupported,
             defaultPollIntervalMs: defaultPollIntervalMs,
             minPollIntervalMs: 50,
             transport: server,
@@ -786,6 +790,49 @@ final class OpampClientTests: XCTestCase {
         // No answer counts as an error: the client backs off.
         pollAndWait(client)
         XCTAssertEqual(silent.count, 1)
+    }
+
+    func testHugeHeartbeatIntervalSaturatesInsteadOfWrapping() {
+        for huge in [UInt64.max, UInt64(Int64.max / 500)] {
+            let server = FakeOpampServer { _, _ in ok(encodeServerToAgent(heartbeatIntervalSeconds: huge)) }
+            let client = makeClient(server)
+            startAndWait(client)
+            XCTAssertEqual(queue.sync { client.pollIntervalMs }, Int64.max, "heartbeat \(huge) must saturate")
+            XCTAssertTrue(queue.sync { client.isRunning })
+        }
+    }
+
+    func testOnConnectedAndOnUnsupportedFireOnlyWhenServerAnswersAppropriately() {
+        // 2xx fires onConnected (not onUnsupported).
+        var connected = 0
+        var unsupported = 0
+        let okServer = FakeOpampServer { _, _ in ok(encodeServerToAgent(heartbeatIntervalSeconds: 300)) }
+        let okClient = makeClient(okServer, onConnected: { connected += 1 }, onUnsupported: { unsupported += 1 })
+        startAndWait(okClient)
+        XCTAssertEqual(queue.sync { connected }, 1)
+        XCTAssertEqual(queue.sync { unsupported }, 0)
+
+        // 404, 405, 501 fire onUnsupported (not onConnected).
+        for status in [404, 405, 501] {
+            var c = 0
+            var u = 0
+            let srv = FakeOpampServer { _, _ in HTTPResult(statusCode: status) }
+            let cli = makeClient(srv, onConnected: { c += 1 }, onUnsupported: { u += 1 })
+            startAndWait(cli)
+            XCTAssertEqual(queue.sync { c }, 0, "status \(status)")
+            XCTAssertEqual(queue.sync { u }, 1, "status \(status)")
+        }
+
+        // Network failure (0), 401, 403, 413, 429, 500, 503 fire NEITHER.
+        for status in [0, 401, 403, 413, 429, 500, 503] {
+            var c = 0
+            var u = 0
+            let srv = FakeOpampServer { _, _ in HTTPResult(statusCode: status) }
+            let cli = makeClient(srv, onConnected: { c += 1 }, onUnsupported: { u += 1 })
+            startAndWait(cli)
+            XCTAssertEqual(queue.sync { c }, 0, "status \(status) must not connect")
+            XCTAssertEqual(queue.sync { u }, 0, "status \(status) must not be unsupported")
+        }
     }
 }
 

@@ -1,12 +1,17 @@
 import Foundation
 
 enum Log {
-    static var debugEnabled: Bool = false
     static let tag = "Traceway"
 
     private static let lock = NSLock()
+    private static var _debugEnabled: Bool = false
     private static var said = Set<String>()
     private static var _sink: ((String) -> Void)?
+
+    static var debugEnabled: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _debugEnabled }
+        set { lock.lock(); _debugEnabled = newValue; lock.unlock() }
+    }
 
     /// Receives every line the SDK prints, in tests; the lines still go to
     /// `NSLog`.

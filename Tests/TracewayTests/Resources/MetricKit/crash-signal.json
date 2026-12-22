@@ -23,11 +23,11 @@
             "threadAttributed" : true,
             "callStackRootFrames" : [
               {
-                "binaryUUID" : "70B89F27-1634-3580-A695-57CDB41D7743",
-                "offsetIntoBinaryTextSegment" : 165304,
+                "binaryUUID" : "A1B2C3D4-E5F6-0718-293A-4B5C6D7E8F90",
+                "offsetIntoBinaryTextSegment" : 2048,
                 "sampleCount" : 1,
-                "binaryName" : "ShopApp",
-                "address" : 4295132600,
+                "binaryName" : "UIKitCore",
+                "address" : 6442452992,
                 "subFrames" : [
                   {
                     "binaryUUID" : "70B89F27-1634-3580-A695-57CDB41D7743",
@@ -37,11 +37,11 @@
                     "address" : 4295127296,
                     "subFrames" : [
                       {
-                        "binaryUUID" : "A1B2C3D4-E5F6-0718-293A-4B5C6D7E8F90",
-                        "offsetIntoBinaryTextSegment" : 2048,
+                        "binaryUUID" : "70B89F27-1634-3580-A695-57CDB41D7743",
+                        "offsetIntoBinaryTextSegment" : 165304,
                         "sampleCount" : 1,
-                        "binaryName" : "UIKitCore",
-                        "address" : 6442452992
+                        "binaryName" : "ShopApp",
+                        "address" : 4295132600
                       }
                     ]
                   }

@@ -11,15 +11,23 @@ private let twNSLock = NSLock()
 private var twNSHandling = false
 
 private func twNSExceptionHandler(_ exception: NSException) {
-    if twNSHandling { return }
+    twNSLock.lock()
+    if twNSHandling {
+        twNSLock.unlock()
+        return
+    }
     twNSHandling = true
-    if let handler = twNSHandler {
+    let handler = twNSHandler
+    let previous = twNSPrevious
+    twNSLock.unlock()
+
+    if let handler = handler {
         handler(exception)
         // The exception is on disk and on its way: the SIGABRT the runtime
         // raises after the handler chain must not become a second report.
         SignalHandler.suppressCrashRecord()
     }
-    twNSPrevious?(exception)
+    previous?(exception)
 }
 
 enum NSExceptionHandler {

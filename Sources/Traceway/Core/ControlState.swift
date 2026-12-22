@@ -118,6 +118,13 @@ final class ControlState {
         return base != .off || (override.includeOff && defaults.signal(signal).mode != .off)
     }
 
+    /// Whether an active override explicitly requests replay streaming (for
+    /// example an on-demand dashboard capture or a trigger's `startReplay` /
+    /// `capture` action).
+    var hasReplayOverride: Bool {
+        effective.enabled && activeOverrides().contains(where: { $0.replay })
+    }
+
     var replayMode: Mode {
         if !effective.enabled { return .off }
         let base = effective.replayMode

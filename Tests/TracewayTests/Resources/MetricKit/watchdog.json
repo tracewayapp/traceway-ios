@@ -11,18 +11,18 @@
             "threadAttributed" : true,
             "callStackRootFrames" : [
               {
-                "binaryUUID" : "11111111-2222-3333-4444-555555555555",
-                "offsetIntoBinaryTextSegment" : 6532,
+                "binaryUUID" : "70B89F27-1634-3580-A695-57CDB41D7743",
+                "offsetIntoBinaryTextSegment" : 351760,
                 "sampleCount" : 1,
-                "binaryName" : "libsystem_kernel.dylib",
-                "address" : 7516195300,
+                "binaryName" : "ShopApp",
+                "address" : 4295319056,
                 "subFrames" : [
                   {
-                    "binaryUUID" : "70B89F27-1634-3580-A695-57CDB41D7743",
-                    "offsetIntoBinaryTextSegment" : 351760,
+                    "binaryUUID" : "11111111-2222-3333-4444-555555555555",
+                    "offsetIntoBinaryTextSegment" : 6532,
                     "sampleCount" : 1,
-                    "binaryName" : "ShopApp",
-                    "address" : 4295319056
+                    "binaryName" : "libsystem_kernel.dylib",
+                    "address" : 7516195300
                   }
                 ]
               }

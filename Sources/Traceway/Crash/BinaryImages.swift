@@ -18,22 +18,56 @@ enum BinaryImages {
     /// Read and written under `lock`: the first captures can come from any
     /// thread at once (an issue while the SDK starts).
     private static var snapshot: [LoadedImage]?
+    private static var _scanForTesting: (() -> [LoadedImage])?
     private static let lock = NSLock()
 
-    /// The images loaded now, scanned once.
+    static var scanForTesting: (() -> [LoadedImage])? {
+        get { lock.lock(); defer { lock.unlock() }; return _scanForTesting }
+        set { lock.lock(); _scanForTesting = newValue; lock.unlock() }
+    }
+
+    /// The images loaded now, scanned once and cached.
     static func capture() -> [LoadedImage] {
         lock.lock()
         defer { lock.unlock() }
         if let snapshot = snapshot { return snapshot }
-        let images = scan()
+        let images = performScanLocked()
         snapshot = images
         return images
+    }
+
+    /// Re-scans the loaded images from dyld and replaces the cached snapshot.
+    /// Must only be called in normal runtime (never inside a signal handler).
+    @discardableResult
+    static func refresh() -> [LoadedImage] {
+        lock.lock()
+        defer { lock.unlock() }
+        let images = performScanLocked()
+        snapshot = images
+        return images
+    }
+
+    /// Maps `address` against the cached images, refreshing from dyld once on
+    /// a miss so images loaded lazily via `dlopen` still resolve instead of
+    /// `<unknown>`. Must only be called in normal runtime (never inside a
+    /// signal handler).
+    static func map(_ address: UInt) -> (image: LoadedImage, offset: UInt)? {
+        if let hit = map(address: address, images: capture()) {
+            return hit
+        }
+        return map(address: address, images: refresh())
     }
 
     static func resetForTesting() {
         lock.lock()
         snapshot = nil
+        _scanForTesting = nil
         lock.unlock()
+    }
+
+    private static func performScanLocked() -> [LoadedImage] {
+        if let custom = _scanForTesting { return custom() }
+        return scan()
     }
 
     private static func scan() -> [LoadedImage] {

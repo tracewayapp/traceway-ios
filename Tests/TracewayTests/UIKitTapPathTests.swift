@@ -96,11 +96,18 @@ final class UIKitTapPathTests: WireframeViewTestCase {
     func testTheMaskPropertyKeepsTextOutOfTaps() throws {
         let pay = button("Pay 4242", CGRect(x: 20, y: 100, width: 200, height: 40), identifier: "pay")
         pay.tracewayMask = .blur
-        show(pay)
+        let secureView = UITextView(frame: CGRect(x: 20, y: 160, width: 200, height: 50))
+        secureView.isSecureTextEntry = true
+        secureView.text = "secret token"
+        secureView.accessibilityLabel = "Secret Token"
+        show(pay, secureView)
         let target = try tap(pay)
         XCTAssertNil(target.text)
         XCTAssertNil(target.label)
         XCTAssertEqual(target.id, "pay", "a real identifier still names the view")
+        let secureTarget = try tap(secureView)
+        XCTAssertNil(secureTarget.text)
+        XCTAssertNil(secureTarget.label)
     }
 
     /// Naming the view under a tap hit-tests the window once more. The

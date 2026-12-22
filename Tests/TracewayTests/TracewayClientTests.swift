@@ -1479,6 +1479,161 @@ final class TracewayClientTests: XCTestCase {
                            file.lastPathComponent)
         }
     }
+
+    func testReplayCaptureAndTriggerStreamEvenWhenSessionSampleRateIsZero() throws {
+        // 1. On-demand dashboard capture (`captures[].replay == true`) streams
+        // even when `replay.sessionSampleRate == 0`.
+        let future = ISO8601.format(millis: Clock.nowMs() + 60_000)
+        server.remoteConfig = """
+        {"replay":{"mode":"buffer","sessionSampleRate":0},"captures":[{"id":"cap-1","until":"\(future)","signals":["console"],"replay":true,"lookbackSeconds":0}]}
+        """
+        let source = FakeReplaySource()
+        let client = try start(TracewayOptions(screenCapture: true), replay: source)
+        XCTAssertTrue(eventually { client.onQueueSync { client.replay.mode == .stream } },
+                      "dashboard capture with replay:true must stream even when sessionSampleRate is 0")
+        XCTAssertTrue(client.onQueueSync { client.control.hasReplayOverride })
+        client.shutdown()
+
+        // 2. Trigger `startReplay` and `capture(replay: true)` stream even when
+        // `replay.sessionSampleRate == 0`, and fall back to `.buffer` once expired.
+        let triggerSource = FakeReplaySource()
+        let triggerClient = try start(TracewayOptions(
+            screenCapture: true,
+            collection: [
+                "replay": ["mode": "buffer", "sessionSampleRate": 0],
+                "triggers": [[
+                    "id": "t-replay",
+                    "steps": [["match": ["key": "event.name", "op": "eq", "value": "vip_hit"]]],
+                    "actions": [["type": "startReplay", "durationSeconds": 60]],
+                ]],
+            ],
+            remoteConfig: false
+        ), replay: triggerSource)
+        XCTAssertEqual(triggerClient.onQueueSync { triggerClient.replay.mode }, .buffer)
+        Traceway.track("vip_hit")
+        triggerClient.flush(timeout: 5)
+        XCTAssertTrue(eventually { triggerClient.onQueueSync { triggerClient.replay.mode == .stream } },
+                      "trigger startReplay must stream even when sessionSampleRate is 0")
+        triggerClient.onQueueSync {
+            triggerClient.control.setOverrides("trigger:t-replay:0", [])
+            triggerClient.applyReplay()
+        }
+        XCTAssertEqual(triggerClient.onQueueSync { triggerClient.replay.mode }, .buffer,
+                       "once override ends, unsampled session drops back to buffer")
+        triggerClient.shutdown()
+
+        // 3. Trigger `capture` action with `replay: true` also streams when sessionSampleRate == 0.
+        let captureTriggerClient = try start(TracewayOptions(
+            screenCapture: true,
+            collection: [
+                "replay": ["mode": "buffer", "sessionSampleRate": 0],
+                "triggers": [[
+                    "id": "t-cap",
+                    "steps": [["match": ["key": "event.name", "op": "eq", "value": "cap_hit"]]],
+                    "actions": [["type": "capture", "durationSeconds": 60, "lookbackSeconds": 0, "replay": true]],
+                ]],
+            ],
+            remoteConfig: false
+        ), replay: FakeReplaySource())
+        Traceway.track("cap_hit")
+        captureTriggerClient.flush(timeout: 5)
+        XCTAssertTrue(eventually { captureTriggerClient.onQueueSync { captureTriggerClient.replay.mode == .stream } },
+                      "trigger capture(replay: true) must stream even when sessionSampleRate is 0")
+    }
+
+    func testFailedInitialOpampPollDoesNotConfirmCachedCapturesUntilServerAnswers() throws {
+        let dir = temporaryDirectory().appendingPathComponent("traceway_v2")
+        let future = ISO8601.format(millis: Clock.nowMs() + 300_000)
+        let configDoc = """
+        {"captures":[{"id":"cached-cap-1","until":"\(future)","signals":["console"],"replay":false,"lookbackSeconds":0}]}
+        """
+        // Seed state.json with a cached remote config containing an active capture
+        // (matching this destination) that has not yet run.
+        let hash = Array(Ids.fingerprint64(configDoc).utf8)
+        func seedCachedConfig(in directory: URL) throws {
+            let seeder = try start(TracewayOptions(remoteConfig: false), stateDirectory: directory)
+            seeder.onQueueSync {
+                seeder.store.set("config", [
+                    "body": .string(configDoc),
+                    "hash": .string(Ids.hex(hash)),
+                ])
+                seeder.store.flush()
+            }
+            seeder.shutdown()
+        }
+        try seedCachedConfig(in: dir)
+
+        // 1. Offline / 503 / 401 / 403 must NOT confirm cached captures.
+        for failStatus in [0, 503, 401, 403] {
+            logs = MemoryLogExporter()
+            let transport = FakeHTTP { req in
+                if req.url.path == "/api/otel/v1/opamp" {
+                    return HTTPResult(statusCode: failStatus)
+                }
+                return HTTPResult(statusCode: 200)
+            }
+            let client = try start(stateDirectory: dir, transport: transport)
+            XCTAssertTrue(eventually { transport.requests.contains { $0.url.path == "/api/otel/v1/opamp" } })
+            // Wait for OpAMP response handling on client queue.
+            Thread.sleep(forTimeInterval: 0.05)
+            client.flush(timeout: 5)
+            XCTAssertTrue(logs.events("traceway.capture.started").isEmpty,
+                          "status \(failStatus) must not confirm cached captures")
+            client.shutdown()
+        }
+
+        // 2. Transient 503 followed by a successful 200 poll confirms and runs cached captures.
+        logs = MemoryLogExporter()
+        let attempt = Locked(0)
+        let recovering = FakeHTTP { req in
+            guard req.url.path == "/api/otel/v1/opamp" else { return HTTPResult(statusCode: 200) }
+            let n = attempt.withValue { v -> Int in v += 1; return v }
+            if n == 1 {
+                return HTTPResult(statusCode: 503, headers: ["retry-after": "1"])
+            }
+            // Server answers 200 with no new config (cached hash still current).
+            return HTTPResult(statusCode: 200, body: Data(encodeServerToAgent(heartbeatIntervalSeconds: 300)))
+        }
+        let client = try start(stateDirectory: dir, transport: recovering)
+        XCTAssertTrue(eventually { attempt.value >= 1 })
+        Thread.sleep(forTimeInterval: 0.05)
+        client.flush(timeout: 5)
+        XCTAssertTrue(logs.events("traceway.capture.started").isEmpty, "not confirmed after initial 503")
+        // Wait for retry (Retry-After: 1s) to succeed with 200.
+        XCTAssertTrue(eventually(timeout: 5) {
+            client.flush(timeout: 1)
+            return self.logs.events("traceway.capture.started").contains {
+                $0.string("traceway.capture.id") == "cached-cap-1"
+            }
+        }, "subsequent 200 poll must confirm and run cached capture")
+        client.shutdown()
+
+        // 3. 404 (OpAMP unsupported) confirms captures immediately.
+        let dir2 = temporaryDirectory().appendingPathComponent("traceway_v2_404")
+        try seedCachedConfig(in: dir2)
+        logs = MemoryLogExporter()
+        let unsupported = FakeHTTP { req in
+            req.url.path == "/api/otel/v1/opamp" ? HTTPResult(statusCode: 404) : HTTPResult(statusCode: 200)
+        }
+        let unsupportedClient = try start(stateDirectory: dir2, transport: unsupported)
+        XCTAssertTrue(eventually(timeout: 5) {
+            unsupportedClient.flush(timeout: 1)
+            return self.logs.events("traceway.capture.started").contains {
+                $0.string("traceway.capture.id") == "cached-cap-1"
+            }
+        }, "404 unsupported must confirm cached captures")
+    }
+
+    func testAdmitErrorDoesNotSuppressAfterClockStepBack() throws {
+        let client = try start(TracewayOptions(remoteConfig: false))
+        client.onQueueSync {
+            XCTAssertTrue(client.admitError("Err:same", nowMs: 100_000))
+            XCTAssertFalse(client.admitError("Err:same", nowMs: 100_500), "duplicate within 1s is collapsed")
+            XCTAssertTrue(client.admitError("Err:same", nowMs: 101_000), "admitted once window elapses")
+            // A backward clock jump must not suppress the next identical error.
+            XCTAssertTrue(client.admitError("Err:same", nowMs: 50_000), "backward jump must not suppress")
+        }
+    }
 }
 
 /// Takes every request and never answers, as a network that hangs.

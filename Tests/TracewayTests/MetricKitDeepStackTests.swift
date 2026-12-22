@@ -10,10 +10,10 @@ final class MetricKitDeepStackTests: XCTestCase {
     private var utc: TimeZone { TimeZone(identifier: "UTC") ?? .current }
 
     private func payload(frames: Int) -> Data {
-        // Built without recursion: the innermost frame last.
+        // Built without recursion: outermost frame at root, innermost frame last.
         var text = #"{"timeStampBegin":"2026-11-20 10:49:00","crashDiagnostics":[{"callStackTree":{"callStacks":[{"callStackRootFrames":["#
-        for _ in 0..<(frames - 1) { text += #"{"binaryName":"x","address":4096,"subFrames":["# }
-        text += #"{"binaryName":"x","address":4096}"#
+        for i in 0..<(frames - 1) { text += #"{"binaryName":"f\#(i)","address":\#(4096 + i),"subFrames":["# }
+        text += #"{"binaryName":"f\#(frames - 1)","address":\#(4096 + frames - 1)}"#
         for _ in 0..<(frames - 1) { text += "]}" }
         text += "]}]}}]}"
         return Data(text.utf8)
@@ -35,8 +35,12 @@ final class MetricKitDeepStackTests: XCTestCase {
         return result.value
     }
 
-    func testAStackDeeperThanTheDecodersNestingLimitIsStillReported() {
-        XCTAssertEqual(MetricKitDiagnostics.parseCrashes(payload(frames: 300), timeZone: utc).first?.frames.count, 300)
+    func testAStackDeeperThanTheDecodersNestingLimitIsStillReported() throws {
+        let parsed = try XCTUnwrap(MetricKitDiagnostics.parseCrashes(payload(frames: 300), timeZone: utc).first)
+        XCTAssertEqual(parsed.frames.count, 300)
+        // Reversed from MetricKit's root-to-leaf tree so #00 is the innermost leaf frame.
+        XCTAssertEqual(parsed.frames.first?.binaryName, "f299")
+        XCTAssertEqual(parsed.frames.last?.binaryName, "f0")
         XCTAssertEqual(MetricKitDiagnostics.parseCrashes(payload(frames: 5000), timeZone: utc).first?.frames.count,
                        MetricKitDiagnostics.maxFrames)
     }

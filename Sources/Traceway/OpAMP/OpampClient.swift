@@ -24,6 +24,10 @@ final class OpampClient {
     private static let maxBackoffMs: Int64 = 30 * 60_000
     private static let firstBackoffMs: Int64 = 30_000
     private static let stopCodes: Set<Int> = [401, 403, 404, 405, 501]
+    private static let unsupportedCodes: Set<Int> = [404, 405, 501]
+    /// Maximum delay handed to `DispatchQueue.asyncAfter` so `.milliseconds(...)`
+    /// never overflows `DispatchTimeInterval`'s nanosecond representation.
+    private static let maxScheduleDelayMs: Int64 = Int64.max / 1_000_000
 
     /// The server's OpAMP endpoint, e.g. https://host/api/otel/v1/opamp.
     let endpoint: URL
@@ -40,6 +44,11 @@ final class OpampClient {
     /// Called once with the HTTP status when the server rejects the client
     /// for good (bad credentials or no OpAMP support).
     private let onStopped: ((Int) -> Void)?
+    /// Called after the server answers a poll with a valid 2xx response and
+    /// any new remote config has been applied.
+    private let onConnected: (() -> Void)?
+    /// Called when the server answers 404/405/501 (OpAMP not supported).
+    private let onUnsupported: (() -> Void)?
     private let transport: HTTPTransport
     private let queue: DispatchQueue
 
@@ -72,6 +81,8 @@ final class OpampClient {
         appliedConfigHash: [UInt8]? = nil,
         onInstanceUidChange: (([UInt8]) -> Void)? = nil,
         onStopped: ((Int) -> Void)? = nil,
+        onConnected: (() -> Void)? = nil,
+        onUnsupported: (() -> Void)? = nil,
         defaultPollIntervalMs: Int64 = 300_000,
         minPollIntervalMs: Int64 = 30_000,
         transport: HTTPTransport,
@@ -87,6 +98,8 @@ final class OpampClient {
         self.onRemoteConfig = onRemoteConfig
         self.onInstanceUidChange = onInstanceUidChange
         self.onStopped = onStopped
+        self.onConnected = onConnected
+        self.onUnsupported = onUnsupported
         minIntervalMs = minPollIntervalMs
         intervalMs = max(defaultPollIntervalMs, minPollIntervalMs)
         self.transport = transport
@@ -168,7 +181,8 @@ final class OpampClient {
             self.poll()
         }
         timer = work
-        queue.asyncAfter(deadline: .now() + .milliseconds(Int(max(0, delayMs))), execute: work)
+        let clamped = min(max(0, delayMs), OpampClient.maxScheduleDelayMs)
+        queue.asyncAfter(deadline: .now() + .milliseconds(Int(clamping: clamped)), execute: work)
     }
 
     private func exchange() {
@@ -213,8 +227,12 @@ final class OpampClient {
             return
         }
         if OpampClient.stopCodes.contains(code) {
+            guard !stopped else { return }
             stop()
             onStopped?(code)
+            if OpampClient.unsupportedCodes.contains(code) {
+                onUnsupported?()
+            }
             return
         }
         if code == 413 {
@@ -242,7 +260,7 @@ final class OpampClient {
             onInstanceUidChange?(newUid)
         }
         if let heartbeat = message.heartbeatIntervalSeconds, heartbeat > 0 {
-            let next = Int64(clamping: heartbeat) &* 1000
+            let next = Int64.saturatingProduct(Int64(clamping: heartbeat), 1000)
             intervalMs = max(next, minIntervalMs)
         }
 
@@ -257,6 +275,7 @@ final class OpampClient {
             )
             reportNow = true
         }
+        onConnected?()
         // The server answers a poll it cannot evaluate with ReportFullState;
         // this client always sends its full state, so it only needs to poll
         // again. A freshly applied config is reported straight away for the

@@ -159,22 +159,45 @@ enum CrashRecordStore {
         return ms
     }
 
-    static func renderWireTrace(header: String, arch: String, images: [BinaryImages.LoadedImage], addresses: [UInt]) -> String {
-        header + wireTraceBody(arch: arch, images: images, addresses: addresses)
+    static func renderWireTrace(
+        header: String,
+        arch: String,
+        images: [BinaryImages.LoadedImage],
+        addresses: [UInt],
+        refreshOnMiss: Bool = false
+    ) -> String {
+        header + wireTraceBody(arch: arch, images: images, addresses: addresses, refreshOnMiss: refreshOnMiss)
     }
 
     /// What follows the header line of a wire trace: the separator, the OS
-    /// and architecture line and one line per frame.
-    static func wireTraceBody(arch: String, images: [BinaryImages.LoadedImage], addresses: [UInt]) -> String {
+    /// and architecture line and one line per frame. When `refreshOnMiss` is
+    /// true (for addresses from the current process, never a saved crash from
+    /// an earlier run), a miss triggers at most one `BinaryImages.refresh()`
+    /// so lazily `dlopen`'d images resolve.
+    static func wireTraceBody(
+        arch: String,
+        images: [BinaryImages.LoadedImage],
+        addresses: [UInt],
+        refreshOnMiss: Bool = false
+    ) -> String {
         let archToken = arch.isEmpty ? BinaryImages.currentArch() : arch
 
         var out = ""
         out += "\n*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***"
         out += "\nos: ios arch: \(archToken)"
 
+        var currentImages = images
+        var refreshed = false
+
         for (index, addr) in addresses.enumerated() {
             let label = String(format: "#%02d", index)
-            if let (img, offset) = BinaryImages.map(address: addr, images: images) {
+            var hit = BinaryImages.map(address: addr, images: currentImages)
+            if hit == nil, refreshOnMiss, !refreshed {
+                currentImages = BinaryImages.refresh()
+                refreshed = true
+                hit = BinaryImages.map(address: addr, images: currentImages)
+            }
+            if let (img, offset) = hit {
                 out += "\n\(label) \(img.uuid) 0x\(String(offset, radix: 16)) \(img.name)"
             } else {
                 out += "\n\(label) \(String(repeating: "0", count: 32)) 0x\(String(addr, radix: 16)) <unknown>"

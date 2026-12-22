@@ -19,16 +19,21 @@ final class ControlStateTests: XCTestCase {
         var now: Int64 = 0
         let control = ControlState(defaults: defaultSettings(), ceilings: ceilingsFrom(screenCapture: true), now: { now })
         XCTAssertEqual(control.replayMode, .buffer)
+        XCTAssertFalse(control.hasReplayOverride)
         control.addOverride(StreamOverride(signals: ["*"], untilMs: 1000))
         XCTAssertEqual(control.replayMode, .buffer)
+        XCTAssertFalse(control.hasReplayOverride)
         control.addOverride(StreamOverride(signals: [], untilMs: 2000, replay: true))
         XCTAssertEqual(control.replayMode, .stream)
+        XCTAssertTrue(control.hasReplayOverride)
         XCTAssertEqual(control.nextOverrideExpiryMs, 1000)
         now = 2001
         XCTAssertEqual(control.replayMode, .buffer)
+        XCTAssertFalse(control.hasReplayOverride)
         XCTAssertNil(control.nextOverrideExpiryMs)
         control.applyRemote(try parseSettingsDocument(#"{"replay":{"mode":"stream","sessionSampleRate":1}}"#))
         XCTAssertEqual(control.replayMode, .stream)
+        XCTAssertFalse(control.hasReplayOverride)
         control.applyRemote(try parseSettingsDocument(#"{"replay":{"mode":"off"}}"#))
         XCTAssertEqual(control.replayMode, .off)
     }

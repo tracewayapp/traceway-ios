@@ -126,4 +126,72 @@ final class IOSSymbolicationTests: XCTestCase {
         XCTAssertEqual(fine.header, "Fatal Signal SIGSEGV (11)")
         XCTAssertEqual(fine.recordedAtMs, 1_700_000_000_000)
     }
+
+    func testBinaryImagesRefreshesOnMissAfterLazyDlopen() throws {
+        BinaryImages.resetForTesting()
+        defer { BinaryImages.resetForTesting() }
+
+        let uuidA = String(repeating: "a", count: 32)
+        let uuidLazy = String(repeating: "f", count: 32)
+        let baseImages = [
+            BinaryImages.LoadedImage(loadAddr: 0x1000, size: 0x1000, uuid: uuidA, name: "MainApp"),
+        ]
+        let afterDlopen = baseImages + [
+            BinaryImages.LoadedImage(loadAddr: 0x8000, size: 0x1000, uuid: uuidLazy, name: "LazyFramework"),
+        ]
+        var loadedLazy = false
+        var scanCount = 0
+        BinaryImages.scanForTesting = {
+            scanCount += 1
+            return loadedLazy ? afterDlopen : baseImages
+        }
+
+        // Initial capture caches only MainApp.
+        XCTAssertEqual(BinaryImages.capture().map(\.name), ["MainApp"])
+        XCTAssertEqual(scanCount, 1)
+        XCTAssertEqual(BinaryImages.map(0x1100)?.image.name, "MainApp")
+        XCTAssertEqual(scanCount, 1, "cache hit does not rescan")
+
+        // Simulate lazy dlopen after initial capture.
+        loadedLazy = true
+        let hit = try XCTUnwrap(BinaryImages.map(0x8234))
+        XCTAssertEqual(hit.image.name, "LazyFramework")
+        XCTAssertEqual(hit.offset, 0x234)
+        XCTAssertEqual(scanCount, 2, "miss triggers a single refresh")
+        // Refreshed snapshot is now cached.
+        XCTAssertEqual(BinaryImages.map(0x8300)?.image.name, "LazyFramework")
+        XCTAssertEqual(scanCount, 2, "subsequent lookup uses updated cache")
+
+        // Wire trace refreshes at most once even with multiple unmapped addresses.
+        BinaryImages.resetForTesting()
+        scanCount = 0
+        loadedLazy = false
+        BinaryImages.scanForTesting = {
+            scanCount += 1
+            return loadedLazy ? afterDlopen : baseImages
+        }
+        let initial = BinaryImages.capture()
+        XCTAssertEqual(scanCount, 1)
+        loadedLazy = true
+        let trace = CrashRecordStore.wireTraceBody(
+            arch: "arm64",
+            images: initial,
+            addresses: [0x1100, 0x8400, 0xdeadbeef, 0xcafebabe],
+            refreshOnMiss: true
+        )
+        XCTAssertEqual(scanCount, 2, "refreshes at most once per stack trace")
+        XCTAssertTrue(trace.contains("#00 \(uuidA) 0x100 MainApp"), trace)
+        XCTAssertTrue(trace.contains("#01 \(uuidLazy) 0x400 LazyFramework"), trace)
+        XCTAssertTrue(trace.contains("#02 \(String(repeating: "0", count: 32)) 0xdeadbeef <unknown>"), trace)
+        XCTAssertTrue(trace.contains("#03 \(String(repeating: "0", count: 32)) 0xcafebabe <unknown>"), trace)
+
+        // Saved crash files (refreshOnMiss: false) must never refresh from current process images.
+        let prevRunTrace = CrashRecordStore.wireTraceBody(
+            arch: "arm64",
+            images: baseImages,
+            addresses: [0x8400]
+        )
+        XCTAssertEqual(scanCount, 2, "explicit snapshot lookup does not refresh")
+        XCTAssertTrue(prevRunTrace.contains("0x8400 <unknown>"), prevRunTrace)
+    }
 }

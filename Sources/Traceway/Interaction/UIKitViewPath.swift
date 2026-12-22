@@ -236,13 +236,14 @@ func shownText(_ view: UIView, includeMasked: Bool) -> String? {
 }
 
 /// Whether the view at `index` or one of its ancestors is masked (a
-/// traceway mask or its identifier marker) or a secure text field.
+/// traceway mask or its identifier marker) or a secure text input.
 func isMasked(_ path: UIViewPath, from index: Int) -> Bool {
     var i = max(0, index)
     while i < path.count {
         let view = path.views[i]
         if view.maskInEffect != nil { return true }
         if let field = view as? UITextField, field.isSecureTextEntry { return true }
+        if let textView = view as? UITextView, textView.isSecureTextEntry { return true }
         i += 1
     }
     return false

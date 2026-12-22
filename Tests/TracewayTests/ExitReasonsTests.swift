@@ -65,6 +65,7 @@ final class ExitReasonsTests: XCTestCase {
         XCTAssertEqual(crash.issueMessage,
                        "The system ended the app for not responding in time (Namespace SPRINGBOARD, Code 0x8badf00d)")
         XCTAssertTrue(crash.stackTrace.hasPrefix("WatchdogTermination: The system ended the app"))
+        XCTAssertTrue(crash.stackTrace.contains("#00 11111111222233334444555555555555 0x1984 libsystem_kernel.dylib"))
         XCTAssertTrue(crash.stackTrace.contains("#01 70b89f2716343580a69557cdb41d7743 0x55e10 ShopApp"))
     }
 

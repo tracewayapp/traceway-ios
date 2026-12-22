@@ -180,7 +180,9 @@ enum MetricKitDiagnostics {
     }
 
     /// The stack of the thread the crash is attributed to (else the first):
-    /// a chain of root frames and their first sub-frames, innermost first.
+    /// MetricKit nests `callStackRootFrames` from outermost (root) down
+    /// through `subFrames` to innermost (leaf), so the chain is reversed to
+    /// report innermost first (`#00` is the crashing frame).
     static func crashedThreadFrames(_ tree: [String: JSON]?) -> [MetricKitFrame] {
         let stacks = (tree?["callStacks"]?.array ?? []).compactMap { $0.object }
         guard let stack = stacks.first(where: { $0["threadAttributed"]?.bool == true }) ?? stacks.first else {
@@ -197,7 +199,7 @@ enum MetricKitDiagnostics {
             ))
             node = frame["subFrames"]?.array?.first
         }
-        return out
+        return Array(out.reversed())
     }
 
     /// `6B5F4C2A-…` as 32 lowercase hex digits; nil when it is not a UUID.

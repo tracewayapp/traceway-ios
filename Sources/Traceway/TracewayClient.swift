@@ -413,7 +413,8 @@ public final class TracewayClient: @unchecked Sendable {
                 thresholdMs: options.effectiveAppHangThresholdMs,
                 captureStack: capture,
                 render: { CrashRecordStore.wireTraceBody(arch: BinaryImages.currentArch(),
-                                                         images: BinaryImages.capture(), addresses: $0) },
+                                                         images: BinaryImages.capture(), addresses: $0,
+                                                         refreshOnMiss: true) },
                 context: { TracewayClient.hangContext(screen: screen, session: session.value,
                                                       resource: resource.value) },
                 report: { hang in sink.value?(hang) }
@@ -659,6 +660,8 @@ public final class TracewayClient: @unchecked Sendable {
                     self?.store.set("instanceUid", .string(Ids.uuidString(uid)))
                 },
                 onStopped: { code in Log.warn("remote config stopped (HTTP \(code))") },
+                onConnected: { [weak self] in self?.confirmCaptures() },
+                onUnsupported: { [weak self] in self?.confirmCaptures() },
                 minPollIntervalMs: overrides?.opampMinPollIntervalMs ?? 30_000,
                 transport: transport,
                 queue: queue
@@ -676,9 +679,7 @@ public final class TracewayClient: @unchecked Sendable {
         control.onChange { [weak self] settings in self?.onSettingsChanged(settings) }
         restoreLocalCaptures()
         onSettingsChanged(control.settings)
-        if let opamp = opamp {
-            opamp.poll { [weak self] in self?.confirmCaptures() }
-        } else {
+        if opamp == nil {
             confirmCaptures()
         }
         outbox?.schedule(afterMs: 2000)
@@ -1006,7 +1007,8 @@ public final class TracewayClient: @unchecked Sendable {
             header: header,
             arch: BinaryImages.currentArch(),
             images: BinaryImages.capture(),
-            addresses: callStack
+            addresses: callStack,
+            refreshOnMiss: true
         )
         guard reports(TracewayCapturedError(
             error: error, type: type, message: message ?? "", isMessage: false,
@@ -1045,7 +1047,8 @@ public final class TracewayClient: @unchecked Sendable {
             header: header,
             arch: BinaryImages.currentArch(),
             images: BinaryImages.capture(),
-            addresses: exception.callStackReturnAddresses.map { UInt(truncating: $0) }
+            addresses: exception.callStackReturnAddresses.map { UInt(truncating: $0) },
+            refreshOnMiss: true
         )
         attrs["exception.type"] = .string(type)
         attrs["exception.stacktrace"] = .string(trace)
@@ -2105,7 +2108,8 @@ public final class TracewayClient: @unchecked Sendable {
         replay.apply(
             control.replayMode,
             maxAgeMs: Int64(settings.bufferMaxAgeSeconds * 1000),
-            sessionSampled: session.map { Ids.unitHash($0) < settings.replaySessionSampleRate } ?? false
+            sessionSampled: control.hasReplayOverride
+                || (session.map { Ids.unitHash($0) < settings.replaySessionSampleRate } ?? false)
         )
     }
 
@@ -2806,22 +2810,23 @@ extension TracewayClient: RouterHooks {
 
     /// Stops a crash loop from flooding the server: identical errors within
     /// a second collapse into one, and no more than 60 leave per minute.
-    private func admitError(_ key: String) -> Bool {
-        let now = Clock.nowMs()
-        if key == lastErrorKey, now - lastErrorMs < duplicateErrorWindowMs {
+    /// Uses a monotonic clock so backward wall-clock jumps cannot suppress
+    /// subsequent errors.
+    func admitError(_ key: String, nowMs: Int64 = AppVitals.monotonicMs()) -> Bool {
+        if key == lastErrorKey, nowMs >= lastErrorMs, nowMs - lastErrorMs < duplicateErrorWindowMs {
             suppressedErrors += 1
             Log.debug("dropped \(shortened(key)): the same error within a second")
             return false
         }
-        errorTimes.removeAll { now - $0 > 60_000 }
+        errorTimes.removeAll { nowMs < $0 || nowMs - $0 > 60_000 }
         if errorTimes.count >= maxErrorsPerMinute {
             suppressedErrors += 1
             Log.debug("dropped \(shortened(key)): suppressed (more than \(maxErrorsPerMinute) errors a minute)")
             return false
         }
-        errorTimes.append(now)
+        errorTimes.append(nowMs)
         lastErrorKey = key
-        lastErrorMs = now
+        lastErrorMs = nowMs
         return true
     }
 
