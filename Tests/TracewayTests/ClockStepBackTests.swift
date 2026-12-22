@@ -114,6 +114,29 @@ final class ClockStepBackTests: XCTestCase {
         XCTAssertEqual(moves, [30, 40], "the moves are not thinned against a time still to come")
     }
 
+    /// The manual clock controls the clip windows. On a busy Simulator the
+    /// utility queue can take longer than the HTTP wait just to start work.
+    /// Join the encoder off the client queue before waiting for the upload.
+    private func drain(_ controller: ReplayController, on queue: DispatchQueue) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        queue.sync { controller.drain { done.signal() } }
+        controller.waitForEncodesForTesting()
+        queue.sync {} // Hand the assembled clips to the transport.
+        return eventually {
+            _ = controller.transport.pending // Give the upload queue a turn as well.
+            return done.wait(timeout: .now()) == .success
+        }
+    }
+
+    /// Check the uploaded window as well as what the recorder was asked for.
+    private func checkUploads(_ http: FakeHTTP, since: Int64, until: Int64,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        let uploads = http.requests.flatMap(segments(of:))
+        XCTAssertEqual(uploads.count, 2, file: file, line: line)
+        XCTAssertEqual(uploads.last?["startedAt"]?.string, ISO8601.format(millis: since), file: file, line: line)
+        XCTAssertEqual(uploads.last?["endedAt"]?.string, ISO8601.format(millis: until), file: file, line: line)
+    }
+
     /// Buffer mode: a capture's flush after the step uploads its window,
     /// though the session's last flush was, by the clock, later.
     func testACaptureFlushAfterTheClockWasSetBackUploadsItsWindow() {
@@ -142,10 +165,11 @@ final class ClockStepBackTests: XCTestCase {
         clock.advance(5000)
         XCTAssertTrue(queue.sync { c.flush(lookbackMs: 30_000, exceptionId: nil) },
                       "not refused until the clock has caught up")
-        XCTAssertTrue(completes { done in queue.async { c.drain(done) } })
+        XCTAssertTrue(drain(c, on: queue))
         XCTAssertEqual(source.captures.count, 2)
         XCTAssertEqual(source.captures.last?.until, clock.now())
         XCTAssertEqual(source.captures.last?.since, clock.now() - 30_000)
+        checkUploads(http, since: clock.now() - 30_000, until: clock.now())
     }
 
     /// Stream mode: the first cut after the step uploads nothing of a
@@ -178,7 +202,7 @@ final class ClockStepBackTests: XCTestCase {
         // waits for the clip before it.
         func cut() {
             queue.sync { c.cutSegmentForTesting() }
-            XCTAssertTrue(completes { done in queue.async { c.drain(done) } })
+            XCTAssertTrue(drain(c, on: queue))
         }
         clock.advance(8000)
         cut()
@@ -191,5 +215,6 @@ final class ClockStepBackTests: XCTestCase {
         XCTAssertEqual(source.captures.count, 2)
         XCTAssertEqual(source.captures.last?.since, stepped)
         XCTAssertEqual(source.captures.last?.until, stepped + 8000)
+        checkUploads(http, since: stepped, until: stepped + 8000)
     }
 }
