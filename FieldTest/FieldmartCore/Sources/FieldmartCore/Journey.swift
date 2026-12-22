@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// `shared/journey.json` (`02-APP-SPEC.md` §5): every scenario as timed
 /// steps. Unknown fields are ignored and unknown step kinds are kept (with
