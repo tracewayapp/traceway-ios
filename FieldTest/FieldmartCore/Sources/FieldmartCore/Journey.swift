@@ -296,12 +296,17 @@ public struct Step: Decodable {
         return center
     }
 
-    /// The keyboard can still belong to the previous field after a missed
-    /// tap. Retry once, then skip the input if the wrong field has focus.
-    public static func prepareForTyping(in field: String, focusedField: () -> String?, tap: (String) -> Void) -> Bool {
-        if focusedField() == field { return true }
+    /// A missed tap can leave the keyboard on the previous field. Retry
+    /// once. Keep the actual editor because its container may share its ID.
+    public static func prepareForTyping<Element>(
+        in field: String,
+        focusedField: () -> (id: String, element: Element)?,
+        tap: (String) -> Void
+    ) -> Element? {
+        if let current = focusedField(), current.id == field { return current.element }
         tap(field)
-        return focusedField() == field
+        guard let current = focusedField(), current.id == field else { return nil }
+        return current.element
     }
 
     /// A date value: `+14d` (days from `start`), else `yyyy-MM-dd`.

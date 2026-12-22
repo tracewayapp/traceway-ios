@@ -654,23 +654,26 @@ final class JourneyDriver {
     /// A SwiftUI editor may expose the identifier on the focused view's parent.
     private func typingTarget(_ field: String?, step: Int) -> XCUIElement? {
         guard let field else { return hasKeyboard() ? app : nil }
-        let target = element(field)
         let focus = NSPredicate(format: "hasKeyboardFocus == 1")
-        func focusedField() -> String? {
+        func focusedField() -> (id: String, element: XCUIElement)? {
             let active = app.descendants(matching: .any).matching(focus).firstMatch
             guard active.exists else { return nil }
             let id = active.identifier
-            if id != field, target.exists, target.descendants(matching: .any).matching(focus).firstMatch.exists {
-                return field
+            if id != field {
+                let parent = element(field)
+                if parent.exists {
+                    let child = parent.descendants(matching: .any).matching(focus).firstMatch
+                    if child.exists { return (field, child) }
+                }
             }
-            return id
+            return (id, active)
         }
-        let ready = Step.prepareForTyping(in: field, focusedField: focusedField) { id in
+        let editor = Step.prepareForTyping(in: field, focusedField: focusedField) { id in
             note("type: tapping \(id) to focus it")
             tap(id, step: step)
         }
-        guard ready, hasKeyboard() else { return nil }
-        return target
+        guard let editor, hasKeyboard() else { return nil }
+        return editor
     }
 
     /// Typing through the keyboard. `paced` (the default) types every

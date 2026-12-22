@@ -99,23 +99,36 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(Step.tapPoint(in: clipped, on: screen), CGPoint(x: 20, y: 320))
     }
 
+    func testTypingKeepsTheFocusedEditorWhenIdentifiersRepeat() {
+        // S5 and S6 expose an Other before the TextField with the same ID.
+        // Sending text to the first match causes XCTest to abort the journey.
+        let id = "fm-checkout-name"
+        let elements = [(id: id, kind: "Other", focused: false), (id: id, kind: "TextField", focused: true)]
+        let editor = Step.prepareForTyping(in: id, focusedField: {
+            elements.first(where: { $0.focused }).map { ($0.id, $0.kind) }
+        }) { _ in XCTFail("Already focused") }
+        XCTAssertEqual(editor, "TextField")
+    }
+
     func testPromoEntryRefocusesAfterThePreviousTapMissed() {
         // S8 step 271. A visible keyboard still belonged to the cardholder
         // field when the driver was about to send the promo code.
         var focused = "fm-checkout-cardname"
         var fields = [focused: "Cardholder"]
-        let ready = Step.prepareForTyping(in: "fm-checkout-promo", focusedField: { focused }) { focused = $0 }
-        if ready { fields[focused, default: ""] += "FIELD1" }
+        let editor = Step.prepareForTyping(in: "fm-checkout-promo", focusedField: {
+            (focused, focused)
+        }) { focused = $0 }
+        if let editor { fields[editor, default: ""] += "FIELD1" }
         XCTAssertEqual(fields["fm-checkout-cardname"], "Cardholder")
         XCTAssertEqual(fields["fm-checkout-promo"], "FIELD1")
     }
 
     func testTypingStopsIfTheRequestedFieldNeverGetsFocus() {
         var taps = [String]()
-        let ready = Step.prepareForTyping(in: "fm-checkout-cvv", focusedField: { "fm-checkout-expiry" }) {
-            taps.append($0)
-        }
-        XCTAssertFalse(ready)
+        let editor = Step.prepareForTyping(in: "fm-checkout-cvv", focusedField: {
+            ("fm-checkout-expiry", "Expiry")
+        }) { taps.append($0) }
+        XCTAssertNil(editor)
         XCTAssertEqual(taps, ["fm-checkout-cvv"])
     }
 
@@ -123,10 +136,13 @@ final class JourneyTests: XCTestCase {
         var focused: String?
         var taps = 0
         for _ in 0..<2 {
-            XCTAssertTrue(Step.prepareForTyping(in: "fm-search-field", focusedField: { focused }) {
+            let editor = Step.prepareForTyping(in: "fm-search-field", focusedField: {
+                focused.map { ($0, "Search") }
+            }) {
                 taps += 1
                 focused = $0
-            })
+            }
+            XCTAssertEqual(editor, "Search")
         }
         XCTAssertEqual(taps, 1)
     }
