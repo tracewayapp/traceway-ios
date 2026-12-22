@@ -453,7 +453,14 @@ enum SignalHandler {
         lock.lock()
         prepareScratch()
         lock.unlock()
-        twWriteFrameChain(fd, framePointer)
+        SignalStackWalk.walkFrameChain(
+            from: framePointer,
+            limit: twBacktraceCap,
+            readRecord: twReadFrameRecord
+        ) { addr in
+            twWriteHex(fd, addr)
+            twWrite(fd, "\n")
+        }
     }
 }
 #endif

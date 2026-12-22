@@ -73,7 +73,7 @@ Cloud has it); on an older server stay on 0.1.x (see
 
 In Xcode: **File → Add Package Dependencies…**, enter
 `https://github.com/tracewayapp/traceway-ios`, choose the Dependency Rule
-**Up to Next Major Version** from 2.2.0, and add the **Traceway** library to
+**Up to Next Major Version** from 2.3.0, and add the **Traceway** library to
 your app target.
 
 In a `Package.swift`:
@@ -175,7 +175,7 @@ when they are read before it is done.
 
 **Check it**: run the app with `TracewayOptions(debug: true)` and call
 `Traceway.captureMessage("Traceway works")`. It shows under **Issues** within
-seconds, and the Xcode console logs `[Traceway] started (2.2.0) for
+seconds, and the Xcode console logs `[Traceway] started (2.3.0) for
 https://cloud.tracewayapp.com: …`. Without `debug`, the console still says
 when the token is rejected, when the server does not take iOS 2.x telemetry,
 and when a call came before `initialize`.
