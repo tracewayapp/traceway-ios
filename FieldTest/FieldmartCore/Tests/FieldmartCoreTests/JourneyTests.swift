@@ -99,6 +99,38 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(Step.tapPoint(in: clipped, on: screen), CGPoint(x: 20, y: 320))
     }
 
+    func testPromoEntryRefocusesAfterThePreviousTapMissed() {
+        // S8 step 271. A visible keyboard still belonged to the cardholder
+        // field when the driver was about to send the promo code.
+        var focused = "fm-checkout-cardname"
+        var fields = [focused: "Cardholder"]
+        let ready = Step.prepareForTyping(in: "fm-checkout-promo", focusedField: { focused }) { focused = $0 }
+        if ready { fields[focused, default: ""] += "FIELD1" }
+        XCTAssertEqual(fields["fm-checkout-cardname"], "Cardholder")
+        XCTAssertEqual(fields["fm-checkout-promo"], "FIELD1")
+    }
+
+    func testTypingStopsIfTheRequestedFieldNeverGetsFocus() {
+        var taps = [String]()
+        let ready = Step.prepareForTyping(in: "fm-checkout-cvv", focusedField: { "fm-checkout-expiry" }) {
+            taps.append($0)
+        }
+        XCTAssertFalse(ready)
+        XCTAssertEqual(taps, ["fm-checkout-cvv"])
+    }
+
+    func testTypingOnlyTapsWhenFocusIsMissing() {
+        var focused: String?
+        var taps = 0
+        for _ in 0..<2 {
+            XCTAssertTrue(Step.prepareForTyping(in: "fm-search-field", focusedField: { focused }) {
+                taps += 1
+                focused = $0
+            })
+        }
+        XCTAssertEqual(taps, 1)
+    }
+
     func testTiming() {
         let timing = StepTiming(index: 3, action: "tap", dueEpochMs: 1000, startEpochMs: 2600, endEpochMs: 2700)
         XCTAssertEqual(timing.lateMs, 1600)

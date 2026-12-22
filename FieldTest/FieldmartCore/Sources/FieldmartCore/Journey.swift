@@ -296,6 +296,14 @@ public struct Step: Decodable {
         return center
     }
 
+    /// The keyboard can still belong to the previous field after a missed
+    /// tap. Retry once, then skip the input if the wrong field has focus.
+    public static func prepareForTyping(in field: String, focusedField: () -> String?, tap: (String) -> Void) -> Bool {
+        if focusedField() == field { return true }
+        tap(field)
+        return focusedField() == field
+    }
+
     /// A date value: `+14d` (days from `start`), else `yyyy-MM-dd`.
     public static func dayOffset(_ value: String) -> Int? {
         let trimmed = value.trimmingCharacters(in: .whitespaces)

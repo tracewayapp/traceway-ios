@@ -650,31 +650,49 @@ final class JourneyDriver {
 
     // MARK: - Keyboard
 
+    /// Use the same focus predicate XCTest checks before synthesizing text.
+    /// A SwiftUI editor may expose the identifier on the focused view's parent.
+    private func typingTarget(_ field: String?, step: Int) -> XCUIElement? {
+        guard let field else { return hasKeyboard() ? app : nil }
+        let target = element(field)
+        let focus = NSPredicate(format: "hasKeyboardFocus == 1")
+        func focusedField() -> String? {
+            let active = app.descendants(matching: .any).matching(focus).firstMatch
+            guard active.exists else { return nil }
+            let id = active.identifier
+            if id != field, target.exists, target.descendants(matching: .any).matching(focus).firstMatch.exists {
+                return field
+            }
+            return id
+        }
+        let ready = Step.prepareForTyping(in: field, focusedField: focusedField) { id in
+            note("type: tapping \(id) to focus it")
+            tap(id, step: step)
+        }
+        guard ready, hasKeyboard() else { return nil }
+        return target
+    }
+
     /// Typing through the keyboard. `paced` (the default) types every
     /// character whose time has come in one `typeText` call, so XCUITest's
     /// cost per call does not push the typing behind the journey; `chars`
     /// types one character per call; `chunk` the whole text in one call.
     private func type(_ text: String, into: String?, perCharMs: Int, start: Int64, step: Int) {
         guard !text.isEmpty else { return }
-        if let field = into, !app.keyboards.firstMatch.exists {
-            note("type: no keyboard, tapping \(field) first")
-            tap(field, step: step)
-        }
-        // Typing with no focused field fails the whole test in XCUITest.
-        guard hasKeyboard() else {
+        guard let target = typingTarget(into, step: step) else {
             flags.insert("type-skipped")
-            note("type \(into ?? ""): no keyboard, text not typed")
+            note("type \(into ?? ""): no keyboard focus, text not typed")
             return
         }
         let started = FMClock.nowMs()
         let characters = Array(text)
         switch config.typeMode {
         case "chunk":
-            app.typeText(text)
+            target.typeText(text)
         case "chars":
             for (offset, character) in characters.enumerated() {
                 sleep(until: start + Int64(offset * perCharMs))
-                app.typeText(String(character))
+                target.typeText(String(character))
             }
         default:
             var typed = 0
@@ -682,7 +700,7 @@ final class JourneyDriver {
                 sleep(until: start + Int64(typed * perCharMs))
                 let due = Int((FMClock.nowMs() - start) / Int64(max(1, perCharMs))) + 1
                 let upTo = min(characters.count, max(typed + 1, due))
-                app.typeText(String(characters[typed..<upTo]))
+                target.typeText(String(characters[typed..<upTo]))
                 typed = upTo
             }
         }
@@ -693,10 +711,16 @@ final class JourneyDriver {
     /// A large text in one action: the pasteboard and the edit menu's
     /// Paste; typed instead if the menu does not appear.
     private func paste(_ text: String, into: String?, step: Int) {
+        let id = into ?? lastTextId
+        guard let target = typingTarget(id, step: step) else {
+            flags.insert("type-skipped")
+            note("paste \(id ?? ""): no keyboard focus, text not entered")
+            return
+        }
         UIPasteboard.general.string = text
         let started = FMClock.nowMs()
-        if let id = into ?? lastTextId, let field = resolveFrame(id) {
-            coordinate(CGPoint(x: field.midX, y: field.midY)).press(forDuration: 1.0)
+        if let id {
+            target.press(forDuration: 1.0)
             for candidate in [app.menuItems["Paste"].firstMatch, app.buttons["Paste"].firstMatch] {
                 if candidate.waitForExistence(timeout: 1.5) {
                     candidate.tap()
@@ -713,13 +737,14 @@ final class JourneyDriver {
         }
         note("paste: no Paste menu, typed instead")
         flags.insert("paste-typed")
-        app.typeText(text)
+        target.typeText(text)
         actions.append("{\"step\":\(step),\"do\":\"type\",\"epochMs\":\(started),\"endEpochMs\":\(FMClock.nowMs()),"
             + "\"text\":\(Out.string(text))" + (into.map { ",\"into\":\(Out.string($0))" } ?? "") + "}")
     }
 
     private func hasKeyboard() -> Bool {
-        app.keyboards.firstMatch.waitForExistence(timeout: 1)
+        let keyboard = app.keyboards.firstMatch
+        return keyboard.exists || keyboard.waitForExistence(timeout: 1)
     }
 
     private func key(_ name: String) {
