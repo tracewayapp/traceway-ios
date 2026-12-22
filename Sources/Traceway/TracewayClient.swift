@@ -2910,10 +2910,16 @@ private struct LogWaiters {
     typealias Job = Unchecked<() -> Void>
     private var jobs: [Purpose: [Job]] = [:]
     private(set) var read = 0
+    private var reading = false
 
     mutating func enqueue(_ job: Job, for purpose: Purpose) -> (read: Int, startRead: Bool, firstForPurpose: Bool) {
-        let start = jobs.isEmpty
-        if start { read += 1 }
+        // A deadline can release every waiter while OSLogStore is still
+        // blocked. New work shares that read and gets its own deadline.
+        let start = !reading
+        if start {
+            reading = true
+            read += 1
+        }
         let first = jobs[purpose] == nil
         jobs[purpose, default: []].append(job)
         return (read, start, first)
@@ -2921,6 +2927,7 @@ private struct LogWaiters {
 
     mutating func take(_ purpose: Purpose? = nil) -> [Job] {
         if let purpose = purpose { return jobs.removeValue(forKey: purpose) ?? [] }
+        reading = false
         // Record pending errors before the background flush starts.
         defer { jobs.removeAll() }
         return (jobs[.exception] ?? []) + (jobs[.background] ?? [])

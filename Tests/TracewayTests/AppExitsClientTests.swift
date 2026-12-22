@@ -609,18 +609,53 @@ final class AppExitsClientTests: XCTestCase {
         client.flush(timeout: 5)
     }
 
-    /// IOS2-7: an error storm is one read of the unified log, not one per
-    /// exception queued behind each other.
+    /// Keep the read open for the entire burst. Capturing 100 call stacks
+    /// on a busy runner can take longer than a fixed delay.
     func testManyExceptionsShareOneLogRead() throws {
-        let source = SlowOSLogSource(delay: 0.3)
-        let client = try start(osLog: source)
+        let source = SlowOSLogSource(delay: nil)
+        defer { source.release() }
+        var options = TracewayOptions(recordAllSessions: true)
+        options.logPollIntervalMs = 600_000 // Keep periodic reads out of this check.
+        let client = try start(options, osLog: source)
         source.add("before the storm", at: Date())
         struct Storm: Error { let i: Int }
         for i in 0..<100 { Traceway.captureException(Storm(i: i)) }
+        XCTAssertEqual(source.ended, 0)
+        source.release()
+        XCTAssertTrue(eventually { source.ended >= 1 })
         client.flush(timeout: 5)
-        XCTAssertLessThanOrEqual(source.reads, 2, "100 exceptions while a read runs share it")
+        XCTAssertEqual(source.reads, 1)
         XCTAssertTrue(eventually { !self.logs.events("exception").isEmpty })
         XCTAssertEqual(lines("oslog").map { $0.body }, [.string("before the storm")])
+    }
+
+    func testExceptionTimeoutsDoNotQueueMoreReadsBehindABlockedLogReader() throws {
+        let source = SlowOSLogSource(delay: nil)
+        defer { source.release() }
+        var options = TracewayOptions(recordAllSessions: true)
+        options.logPollIntervalMs = 600_000 // Keep periodic reads out of this check.
+        let client = try start(options, osLog: source)
+        source.add("during the stall", at: Date())
+        // Wait until each exception has timed out and been reported before
+        // capturing the next one. The underlying read is still in progress.
+        for i in 1...3 {
+            Traceway.captureException(NSError(domain: "test.stall.\(i)", code: i))
+            XCTAssertTrue(eventually { self.logs.events("exception").count == i })
+            XCTAssertEqual(source.ended, 0)
+        }
+        source.release()
+        XCTAssertTrue(eventually { source.ended >= 1 })
+        client.flush(timeout: 5)
+        XCTAssertEqual(source.reads, 1)
+        XCTAssertEqual(lines("oslog").map { $0.body }, [.string("during the stall")])
+
+        source.add("after recovery", at: Date())
+        Traceway.captureException(NSError(domain: "test.recovered", code: 4))
+        XCTAssertTrue(eventually { source.ended >= 2 })
+        client.flush(timeout: 5)
+        XCTAssertEqual(source.reads, 2)
+        XCTAssertTrue(eventually { self.logs.events("exception").count == 4 })
+        XCTAssertEqual(lines("oslog").map { $0.body }, [.string("during the stall"), .string("after recovery")])
     }
 
     /// IOS2-7: a read that hangs holds an exception back half a second at
