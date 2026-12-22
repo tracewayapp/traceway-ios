@@ -371,12 +371,24 @@ final class JourneyDriver {
             // keyboard up): one more tap, noted.
             Thread.sleep(forTimeInterval: 0.3)
             let now = scene()
-            if now.switchValues[id] == before, let updated = now.ids[id], let retry = point(updated) {
+            // The first tap might take effect while the form is moving.
+            if now.switchValues[id] == before, let current = now.ids[id],
+               let updated = inForm ? reveal(id, afterMiss: true) : current,
+               lastScene?.switchValues[id] == before, let retry = point(updated) {
                 note("tap \(id): the switch stayed \(before), tapped again")
                 let retryStart = FMClock.nowMs()
                 coordinate(retry).tap()
                 action("tap", step: step, id: id, start: retryStart, point: retry)
             }
+        }
+    }
+
+    private func tapAfterMiss(_ id: String, step: Int) {
+        if lastTextId == id, JourneyDriver.containers(for: id).vertical == "fm-checkout-form" {
+            guard let frame = reveal(id, afterMiss: true) else { return }
+            tap(id, step: step, knownFrame: frame)
+        } else {
+            tap(id, step: step)
         }
     }
 
@@ -442,7 +454,7 @@ final class JourneyDriver {
     /// element that does not exist yet (a lazy list's row) is searched for by
     /// dragging towards the end of the list.
     @discardableResult
-    private func reveal(_ id: String) -> CGRect? {
+    private func reveal(_ id: String, afterMiss: Bool = false) -> CGRect? {
         let started = FMClock.nowMs()
         let (vertical, horizontal) = JourneyDriver.containers(for: id)
         var drags = 0
@@ -471,7 +483,11 @@ final class JourneyDriver {
                 let area = visibleArea(of: containerFrame, bars: bars(for: id, in: now),
                                        keyboardTop: now.keyboard?.minY).insetBy(dx: 0, dy: 4)
                 var dy: CGFloat
-                if let frame = now.ids[id] {
+                if afterMiss, drags == 0, let frame = now.ids[id],
+                   let shift = Step.checkoutRetryDrag(in: area, target: frame) {
+                    seen = true
+                    dy = shift
+                } else if let frame = now.ids[id] {
                     if frame.minY >= area.minY && frame.maxY <= area.maxY {
                         // In view; done once the list has stopped (a tap on a moving
                         // list only stops it: the fourth smoke run missed product 17).
@@ -668,12 +684,10 @@ final class JourneyDriver {
             }
             return (id, active)
         }
-        let editor = Step.prepareForTyping(in: field, focusedField: focusedField) { id in
+        return Step.prepareForTyping(in: field, keyboardReady: hasKeyboard, focusedField: focusedField) { id in
             note("type: tapping \(id) to focus it")
-            tap(id, step: step)
+            tapAfterMiss(id, step: step)
         }
-        guard let editor, hasKeyboard() else { return nil }
-        return editor
     }
 
     /// Typing through the keyboard. `paced` (the default) types every
@@ -768,7 +782,7 @@ final class JourneyDriver {
     /// wheel; then its Done button.
     private func pick(_ id: String, value: String, step: Int) {
         let wheels = app.pickerWheels
-        if !wheels.firstMatch.exists { tap(id, step: step) }
+        if !wheels.firstMatch.exists { tapAfterMiss(id, step: step) }
         guard wheels.firstMatch.waitForExistence(timeout: 3) else {
             let option = app.buttons[value].firstMatch
             if option.waitForExistence(timeout: 1) {

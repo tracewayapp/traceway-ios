@@ -296,17 +296,30 @@ public struct Step: Decodable {
         return center
     }
 
-    /// A missed tap can leave the keyboard on the previous field. Retry
-    /// once. Keep the actual editor because its container may share its ID.
+    /// A checkout tap can miss twice at the same spot even when the snapshot
+    /// reports a visible row. Bring a low row towards the middle for the
+    /// second tap. Limit the drag so it starts well above the bottom edge.
+    public static func checkoutRetryDrag(in area: CGRect, target: CGRect) -> CGFloat? {
+        guard !area.isEmpty, !target.isEmpty, target.minY > area.midY, target.maxY <= area.maxY else { return nil }
+        return max(-area.height / 4, area.midY - target.midY)
+    }
+
+    /// The right field may have focus before a keyboard appears, or the
+    /// keyboard may still belong to another field. Retry once and check
+    /// both again. Keep the editor even when its container shares its ID.
     public static func prepareForTyping<Element>(
         in field: String,
+        keyboardReady: () -> Bool = { true },
         focusedField: () -> (id: String, element: Element)?,
         tap: (String) -> Void
     ) -> Element? {
-        if let current = focusedField(), current.id == field { return current.element }
+        func readyEditor() -> Element? {
+            guard keyboardReady(), let current = focusedField(), current.id == field else { return nil }
+            return current.element
+        }
+        if let editor = readyEditor() { return editor }
         tap(field)
-        guard let current = focusedField(), current.id == field else { return nil }
-        return current.element
+        return readyEditor()
     }
 
     /// A date value: `+14d` (days from `start`), else `yyyy-MM-dd`.

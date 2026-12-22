@@ -110,6 +110,55 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(editor, "TextField")
     }
 
+    func testCheckoutRetryMovesALowControlBeforeTappingAgain() throws {
+        let area = CGRect(x: 0, y: 104, width: 440, height: 765)
+        // The date, gift and promo controls each missed twice at these
+        // positions in S5 and S8. Move once without overshooting the middle.
+        for y: CGFloat in [612.2, 763.3, 623.3] {
+            let frame = CGRect(x: 20, y: y - 18, width: 400, height: 36)
+            let dy = try XCTUnwrap(Step.checkoutRetryDrag(in: area, target: frame))
+            XCTAssertLessThan(dy, 0)
+            XCTAssertGreaterThanOrEqual(dy, -area.height / 4)
+            XCTAssertGreaterThanOrEqual(frame.midY + dy, area.midY)
+            XCTAssertTrue(area.contains(frame.offsetBy(dx: 0, dy: dy)))
+        }
+    }
+
+    func testCheckoutRetryLeavesUpperAndCoveredControlsToNormalReveal() {
+        let area = CGRect(x: 0, y: 104, width: 440, height: 765)
+        let field = CGRect(x: 20, y: 240, width: 400, height: 36)
+        XCTAssertNil(Step.checkoutRetryDrag(in: area, target: field))
+        XCTAssertNil(Step.checkoutRetryDrag(in: area, target: field.offsetBy(dx: 0, dy: 610)))
+        XCTAssertNil(Step.checkoutRetryDrag(in: area, target: .zero))
+        XCTAssertNil(Step.checkoutRetryDrag(in: .zero, target: field))
+    }
+
+    func testFeedFieldWithFocusButNoKeyboardGetsOneMoreTap() {
+        // S4 step 31. The feed field already had focus when the first
+        // keyboard query timed out. The second tap brings up the number pad.
+        let id = "fm-feed-goto-field"
+        var taps = [String]()
+        let editor = Step.prepareForTyping(in: id, keyboardReady: { !taps.isEmpty }, focusedField: {
+            (id, "Feed")
+        }) { taps.append($0) }
+        XCTAssertEqual(taps, [id])
+        XCTAssertEqual(editor, "Feed")
+    }
+
+    func testKeyboardRetryStillRequiresTheKeyboardAndTheIntendedField() {
+        let id = "fm-feed-goto-field"
+        for keyboardReturns in [false, true] {
+            var taps = 0
+            let editor = Step.prepareForTyping(in: id, keyboardReady: {
+                taps > 0 && keyboardReturns
+            }, focusedField: {
+                (keyboardReturns && taps > 0 ? "other" : id, "Editor")
+            }) { _ in taps += 1 }
+            XCTAssertEqual(taps, 1)
+            XCTAssertNil(editor)
+        }
+    }
+
     func testPromoEntryRefocusesAfterThePreviousTapMissed() {
         // S8 step 271. A visible keyboard still belonged to the cardholder
         // field when the driver was about to send the promo code.
