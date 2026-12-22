@@ -28,6 +28,7 @@ Flutter SDK's end-to-end check:
      the crash, requests) and app-defined ones (Traceway.metric and count)
      reach the server, and the project's Mobile Performance dashboard
      charts them
+  8. a short streamed session sends a slow startup log while still active
 
 The default replay uses a synthetic screen. Supply --gallery to require a
 wireframe gallery recording (CI/wireframe/run.py --gh-run fetches it).
@@ -306,10 +307,10 @@ def main():
     phases, lines = {}, []
     proc = None
 
-    def launch(scenario):
+    def launch(scenario, state_dir=state):
         nonlocal proc
         phases.clear()
-        env = dict(os.environ, TRACEWAY_E2E_DSN=dsn, E2E_CONTROL_DIR=control, E2E_STATE_DIR=state,
+        env = dict(os.environ, TRACEWAY_E2E_DSN=dsn, E2E_CONTROL_DIR=control, E2E_STATE_DIR=state_dir,
                    E2E_SCENARIO=scenario, E2E_METRIC_SLOT=metric_slot(since))
         if args.gallery:
             env['E2E_GALLERY'] = os.path.abspath(args.gallery)
@@ -602,6 +603,26 @@ def main():
 
         # ---- 7. metrics and the default dashboard --------------------------
         check_metrics(api, since, check)
+
+        # The app never calls flush, reports an error or backgrounds here.
+        # Check the delivery before the first full minute and before shutdown.
+        print('\n[8] a short stream sends startup logs in the foreground')
+        with tempfile.TemporaryDirectory(dir=args.out) as stream_state:
+            launch('stream', stream_state)
+            stream = wait_phase('streaming', 60)
+            identity = {'key': 'service.instance.id', 'value': stream['instance'], 'scope': 'resource'}
+            deadline = time.monotonic() + 40
+            while True:
+                logs = api.page('/api/logs', since, {'attributeFilters': [identity]})
+                startup = [r for r in logs if r.get('body') == 'e2e startup log']
+                if startup or time.monotonic() >= deadline:
+                    break
+                time.sleep(1)
+            check(len(startup) == 1 and attrs(startup[0]).get('session.id') == stream['session']
+                  and attrs(startup[0]).get('log.source') == 'oslog',
+                  'the slow startup log arrived before the app left the foreground', f'{len(startup)}')
+            go('streaming')
+            finish()
     finally:
         try:
             if proc is not None and proc.poll() is None:

@@ -194,7 +194,9 @@ selector the server recorded, and a session that survives a kill. The restarted
 app must recover the delayed unified log once in the original session. The
 server also receives and symbolicates the earlier run's crash. The default synthetic
 screen also checks an image-heavy clip falls back to layout and a later
-segment retains its image.
+segment retains its image. Finally, a fresh streaming client sends a
+startup log through a six-second read. The runner checks for the line
+on the server before the app leaves the foreground.
 
 Use a dedicated test project because existing rules can affect results. The
 runner targets its temporary rules and captures to the test installation and

@@ -542,6 +542,22 @@ final class AppExitsClientTests: XCTestCase {
         XCTAssertEqual(lines("oslog").map { $0.body }, [.string("logged after")])
     }
 
+    func testOnlyStreamingGetsAnEarlyFirstLogRead() {
+        let buffered = TracewayOptions()
+        XCTAssertEqual(buffered.logPollDelayMs(first: true), 60_000)
+        XCTAssertEqual(buffered.logPollDelayMs(first: false), 60_000)
+        var streamed = TracewayOptions(recordAllSessions: true)
+        XCTAssertEqual(streamed.logPollDelayMs(first: true), 15_000)
+        XCTAssertEqual(streamed.logPollDelayMs(first: false), 60_000)
+
+        // Preserve the explicit field-test intervals and both bounds.
+        for (requested, expected) in [(0, 1000), (10_000, 10_000), (75_000, 75_000), (Int.max, 600_000)] {
+            streamed.logPollIntervalMs = requested
+            XCTAssertEqual(streamed.logPollDelayMs(first: true), expected)
+            XCTAssertEqual(streamed.logPollDelayMs(first: false), expected)
+        }
+    }
+
     /// Ending the background task lets iOS suspend the app. A slow read
     /// should reach the exporter before that task ends, even when a pending
     /// exception has already reached its shorter deadline.

@@ -131,16 +131,17 @@ public struct TracewayOptions: @unchecked Sendable {
     /// `@_spi(Testing) import Traceway`.
     @_spi(Testing) public var sessionInactivityTimeoutMs: Int?
 
-    /// Not for apps: how often the unified log is read (`captureLogs`), in
-    /// milliseconds; nil is every 60 s. Each read opens a log store, which
-    /// costs the app CPU and memory; the log is also read before an
-    /// exception is recorded and when the app goes to the background.
+    /// Testing override for the initial and recurring unified-log delays.
     /// Visible only through `@_spi(Testing) import Traceway`.
     @_spi(Testing) public var logPollIntervalMs: Int?
 
-    /// How often the unified log is read, held to 1 s–10 min.
-    var effectiveLogPollMs: Int {
-        min(max(logPollIntervalMs ?? 60_000, 1000), 600_000)
+    /// A short streamed session can end before the first minute. Give the
+    /// initial log read time to finish while the app is in the foreground.
+    /// Opening a log store is expensive, so keep the one-minute cadence
+    /// after that and for every read in the default buffered mode.
+    func logPollDelayMs(first: Bool) -> Int {
+        if let interval = logPollIntervalMs { return min(max(interval, 1000), 600_000) }
+        return first && recordAllSessions ? 15_000 : 60_000
     }
 
     /// `fps` held to 1–5; 0 or less is 5. More is held to 5, and the debug

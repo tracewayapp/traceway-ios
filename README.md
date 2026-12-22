@@ -242,15 +242,19 @@ console's `minSeverity` setting (`info` by default) drops lines below it.
 
 On iOS 15 and later the SDK also reads what the app itself logs through the
 unified log (`NSLog`, `os_log`, `Logger`), with
-`OSLogStore(scope: .currentProcessIdentifier)`: every minute, when the app
-goes to the background (it may be killed there), and right before an
-exception is recorded, so the lines just before it are among its
-breadcrumbs (a `captureMessage` is not a failure and does not wait for a
-read). An exception waits at most half a second for that read, and
+`OSLogStore(scope: .currentProcessIdentifier)`. The SDK polls once a minute.
+With `recordAllSessions: true`, the first poll runs after 15 seconds so
+short sessions can send startup logs while the app is still active.
+Later polls keep the one-minute interval. The SDK also reads the log
+when the app goes to the background and before recording an exception.
+A `captureMessage` does not wait for a read.
+
+An exception waits at most half a second for that read, and
 exceptions captured while a read runs share it; lines found later still go
 out as breadcrumbs. The background flush can wait up to three seconds for
 the same read before handing off pending records and ending its background
-task. Each line is a console record with `log.source: oslog`, its
+task. If the OS suspends or kills the process before the read finishes,
+unread lines can be lost. Each line is a console record with `log.source: oslog`, its
 level as severity (`debug`, `info` for info and notice, `error`, `fatal` for
 a fault) and `oslog.subsystem` / `oslog.category` when set. The system
 frameworks' entries (`com.apple.*` subsystems) and the SDK's own lines are

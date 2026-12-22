@@ -2618,21 +2618,19 @@ extension TracewayClient {
 
     // MARK: Log capture
 
-    /// Reads the app's unified-log entries every minute
-    /// (`effectiveLogPollMs`), before an exception is recorded and when the
-    /// app goes to the background (`log.source: oslog`). Each read opens a
-    /// log store: the reads cost the app CPU and memory, so they are rare.
+    /// Read unified-log entries periodically, before an exception and on
+    /// backgrounding. A stream gets one early poll for its startup logs.
     func startLogCapture(_ reader: OSLogReader) {
         readsOSLog.value = true
         logQueue.async { [weak self] in
             guard let self = self else { return }
             self.osLog = reader
-            self.scheduleLogPoll()
+            self.scheduleLogPoll(first: true)
         }
     }
 
     /// On `logQueue`.
-    private func scheduleLogPoll() {
+    private func scheduleLogPoll(first: Bool = false) {
         logTimer?.cancel()
         logTimer = nil
         guard !isShutdown, osLog != nil else { return }
@@ -2641,7 +2639,8 @@ extension TracewayClient {
             self?.scheduleLogPoll()
         }
         logTimer = work
-        logQueue.asyncAfter(deadline: .now() + .milliseconds(options.effectiveLogPollMs), execute: work)
+        let delay = options.logPollDelayMs(first: first)
+        logQueue.asyncAfter(deadline: .now() + .milliseconds(delay), execute: work)
     }
 
     /// Hands the lines logged since the last read to the client's queue. On

@@ -75,21 +75,28 @@ final class E2EScriptTests: XCTestCase {
         switch env["E2E_SCENARIO"] ?? "main" {
         case "main": try script.main()
         case "resume": try script.resume()
+        case "stream": try script.stream()
         case "standalone": try script.standalone()
         default: XCTFail("unknown scenario")
         }
     }
 }
 
-/// One line becomes available when the app leaves the foreground. Its
-/// read takes longer than the exception deadline, as on a busy Simulator.
-private final class BackgroundLog: OSLogEntrySource {
+/// A slow unified-log store with one line written by the test app.
+private final class DelayedLog: OSLogEntrySource {
     let writtenAt = Locked<Date?>(nil)
+    let message: String
+    let delay: TimeInterval
+
+    init(_ message: String, delay: TimeInterval) {
+        self.message = message
+        self.delay = delay
+    }
 
     func entries(since: Date, _ visit: (CapturedLogLine) -> Void) throws {
         guard let date = writtenAt.value, date >= since else { return }
-        Thread.sleep(forTimeInterval: 1)
-        visit(CapturedLogLine(date: date, level: .info, message: "e2e slow background log",
+        Thread.sleep(forTimeInterval: delay)
+        visit(CapturedLogLine(date: date, level: .info, message: message,
                               subsystem: "com.example.shop", category: "checkout"))
     }
 }
@@ -225,7 +232,7 @@ final class E2EScript {
     /// from the dashboard, remote rules, app-defined metrics; then the
     /// buffer is saved and the app is killed.
     func main() throws {
-        let log = BackgroundLog()
+        let log = DelayedLog("e2e slow background log", delay: 1)
         let client = try start(options(collection: ["triggers": [E2EScript.journeyTrigger.anyValue]]),
                                dsn: dsn, osLog: log)
         Traceway.setAttribute("user.id", "e2e-user")
@@ -316,6 +323,18 @@ final class E2EScript {
         Traceway.captureException(CheckoutError(amount: 5))
         Traceway.flush(timeout: 10)
         phase("resume_done")
+        Traceway.shutdown()
+    }
+
+    /// The app stays in the foreground. This read would take twice as
+    /// long as the background deadline if it first started on pause.
+    func stream() throws {
+        let log = DelayedLog("e2e startup log", delay: 6)
+        let options = TracewayOptions(screenCapture: false, captureMetrics: false,
+                                       recordAllSessions: true, remoteConfig: false)
+        let client = try start(options, dsn: dsn, osLog: log)
+        log.writtenAt.value = Date()
+        phase("streaming", ["instance": client.instanceId, "session": try XCTUnwrap(client.currentSessionId)])
         Traceway.shutdown()
     }
 
