@@ -344,6 +344,29 @@ public struct Promo: Equatable, Hashable {
     }
 }
 
+/// A selection belongs to the exact text that the shopper accepted.
+/// Choosing the full code already in the field produces no text-change event.
+public struct PromoEntry {
+    public var text = "" {
+        didSet {
+            if text != appliedCode { appliedCode = nil }
+        }
+    }
+    public private(set) var appliedCode: String?
+
+    public init() {}
+
+    public var query: String? {
+        let value = text.trimmingCharacters(in: .whitespaces)
+        return appliedCode == nil && !value.isEmpty ? value : nil
+    }
+
+    public mutating func apply(_ promo: Promo) {
+        text = promo.code
+        appliedCode = promo.code
+    }
+}
+
 /// Parsers for whole responses.
 public enum Fixtures {
     public static func products(_ json: JSONValue) -> [Product] {
@@ -399,7 +422,10 @@ public enum Fixtures {
 
     /// `{ "order": "FM-123456" }`.
     public static func orderNumber(_ json: JSONValue) -> String? {
-        json.first("order", "orderNumber", "id")?.string
+        guard let number = json.first("order", "orderNumber", "id")?.string,
+              number.hasPrefix("FM-"), number.count == 9,
+              number.dropFirst(3).allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return number
     }
 
     /// The total a page response reports, if any.

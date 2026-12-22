@@ -1,11 +1,10 @@
 // node --test FieldTest/harness/test/process.test.mjs
 //
-// process.mjs on a hand-made artifact (make-artifact.mjs), without the
-// shared tools (--no-forward --no-check --no-render --no-stats): the result
-// files exist and the numbers are the ones the artifact was made with.
+// Process a hand-made artifact with the vendored ledger exporter. The
+// result files and numbers can be checked without a separate tools checkout.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -17,10 +16,92 @@ const scratch = mkdtempSync(join(process.env.FM_TEST_TMP || tmpdir(), 'fm-ios-ha
 const artifacts = join(scratch, 'artifacts');
 const results = join(scratch, 'results');
 execFileSync('node', [join(here, 'make-artifact.mjs'), artifacts]);
+function addRun(name, flags, relaunch, readyAt) {
+  const dir = join(artifacts, 'fieldtest-ios-smoke-smoke', 'runs', `ios-S5-${name}`);
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'driver.json'), JSON.stringify({
+    scenario: 'S5', variant: 'stream-img', t0EpochMs: 1000, endEpochMs: 91000, flags,
+    steps: [{ do: 'tap', lateMs: 0 }],
+  }));
+  if (relaunch) writeFileSync(join(dir, 'relaunch.json'), JSON.stringify(relaunch));
+  if (readyAt) writeFileSync(join(dir, 'relaunch-markers.jsonl'), JSON.stringify({ name: 'FM_READY', epochMs: readyAt }));
+}
+const failures = ['waitFor-failed', 'element-missing', 'type-skipped', 'pick-failed', 'reveal-failed', 'invalid'];
+for (const flag of failures) addRun(flag, [flag]);
+const expiry = { startEpochMs: 120000, endEpochMs: 147000, launchStatus: 0, homeStatus: 0, terminateStatus: 0 };
+addRun('success', ['paste-typed', 't0-approx'], expiry, 120300);
+addRun('launch', [], { ...expiry, launchStatus: 1 });
+addRun('background', [], { ...expiry, homeStatus: 1 }, 120300);
+addRun('no-ready', [], expiry);
+addRun('stale-ready', [], expiry, 1000);
+
+// Exercise the actual marker reader and processor without an Apple simulator.
+const bin = join(scratch, 'bin');
+mkdirSync(bin);
+writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+writeFileSync(join(bin, 'xcrun'), `#!/bin/sh
+if [ "$2" = launch ] && [ "$3" = --terminate-running-process ]; then
+  printf '%s\\n' "$MARKERS" > "$OUT/markers.jsonl"
+elif [ "$2" = io ]; then
+  [ "$CASE" = shot ] && exit 1
+  [ "$CASE" = empty ] && { : > "$5"; exit 0; }
+  [ "$CASE" = absent ] && exit 0
+  printf 'fixture' > "$5"
+elif [ "$2" = terminate ] && [ "$CASE" = ending ]; then
+  exit 1
+fi
+`, { mode: 0o755 });
+const journey = join(scratch, 'journey.json');
+writeFileSync(journey, JSON.stringify({ scenarios: { S5: { durationMs: 2000, steps: [
+  { do: 'checkpoint', name: 'checkout' }, { do: 'checkpoint', name: 'other', platforms: ['android'] },
+] } } }));
+const autopilotFailures = {
+  ready: 'no-ready', missing: 'checkpoint-mismatch', duplicate: 'checkpoint-mismatch',
+  shot: 'screenshot-failed', absent: 'screenshot-failed', empty: 'screenshot-failed', ending: 'ending-failed',
+};
+for (const name of ['complete', ...Object.keys(autopilotFailures)]) {
+  const run = `ios-S5-auto-${name}`;
+  const out = join(artifacts, 'fieldtest-ios-smoke-smoke', 'runs', run);
+  const lines = [
+    ...(name === 'ready' ? [] : [{ name: 'FM_READY', epochMs: 1000 }]),
+    ...(name === 'missing' ? [] : [{ name: 'FM_CP', detail: 'checkout', epochMs: 1500 }]),
+    ...(name === 'duplicate' ? [{ name: 'FM_CP', detail: 'checkout', epochMs: 1500 }] : []),
+    { name: 'FM_CP', detail: 'mark:done', epochMs: 2000 },
+    { name: 'FM_DONE', epochMs: 3000 },
+  ];
+  execFileSync(process.execPath, [join(here, '../../ci/autopilot.mjs'), '--udid', 'test', '--app', 'test.app',
+    '--run', run, '--scenario', 'S5', '--out', out, '--journey', journey], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, OUT: out, CASE: name,
+      MARKERS: lines.map((line) => JSON.stringify(line)).join('\n') }, stdio: 'pipe', timeout: 5000,
+  });
+}
+const legacy = join(artifacts, 'fieldtest-ios-smoke-smoke', 'runs', 'ios-S5-auto-legacy');
+mkdirSync(legacy);
+writeFileSync(join(legacy, 'driver.json'), JSON.stringify({
+  scenario: 'S5', evidence: true, driver: 'autopilot (no XCUITest)', doneEpochMs: 3000, t0EpochMs: null, flags: [],
+}));
 execFileSync('node', [join(here, '..', 'process.mjs'), '--campaign', 'FT-TEST', '--artifacts', artifacts,
-  '--results', results, '--no-forward', '--no-check', '--no-render', '--no-stats'], { stdio: 'pipe' });
+  '--results', results, '--tools', join(here, '..', '..', 'shared'),
+  '--no-forward', '--no-align', '--no-check', '--no-render', '--no-stats'], { stdio: 'pipe' });
 const ios = join(results, 'ios');
 const json = (path) => JSON.parse(readFileSync(join(ios, path), 'utf8'));
+
+test('a failed export never leaves an unredacted request in the results', () => {
+  const input = join(scratch, 'interrupted-input');
+  const dest = join(scratch, 'interrupted-output');
+  const run = 'ios-S6-stream-img-ev-0003';
+  execFileSync('node', [join(here, 'make-artifact.mjs'), input]);
+  const raw = join(input, 'fieldtest-ios-smoke-smoke', 'ledger');
+  writeFileSync(join(raw, run + '.forward.jsonl'), '{"headers":{"authorization":"private-test-token"');
+  assert.throws(() => execFileSync('node', [join(here, '..', 'process.mjs'), '--campaign', 'FT-TEST',
+    '--artifacts', input, '--results', dest, '--tools', join(here, '..', '..', 'shared'),
+    '--only', run, '--no-forward', '--no-align', '--no-check', '--no-render', '--no-stats'], { stdio: 'pipe' }), error => {
+    const text = error.stderr.toString();
+    return text.includes('.forward.jsonl') && !text.includes('private-test-token');
+  });
+  assert.equal(existsSync(join(dest, 'ios', 'evidence', run, 'ledger.jsonl')), false);
+  assert.match(readFileSync(join(raw, run + '.jsonl'), 'utf8'), /private-test-token/);
+});
 
 test('lib: interpolation and percentiles', () => {
   const samples = [{ epochMs: 0, v: 0 }, { epochMs: 1000, v: 100 }];
@@ -75,6 +156,39 @@ test('a measured run', () => {
   assert.match(readFileSync(join(ios, 'runs/ios-S1-off-b01-0001/app.log'), 'utf8'), /FM log 1/);
 });
 
+test('a finished driver cannot hide failed actions', () => {
+  for (const flag of failures) {
+    const run = json(`runs/ios-S5-${flag}/run.json`);
+    assert.equal(run.valid, false, flag);
+    assert.ok(run.flags.includes('invalid'), flag);
+    assert.ok(run.driver.reasons.includes(flag), flag);
+  }
+});
+
+test('a complete autopilot run needs only the applicable checkpoints', () => {
+  const run = json('evidence/ios-S5-auto-complete/run.json');
+  assert.equal(run.valid, true);
+  assert.equal(json('evidence/ios-S5-auto-complete/checkpoints.json').length, 1);
+});
+
+for (const [name, reason] of Object.entries({ ...autopilotFailures, legacy: 'no-ready' })) {
+  test(`FM_DONE cannot hide an incomplete autopilot run (${name})`, () => {
+    const run = json(`evidence/ios-S5-auto-${name}/run.json`);
+    assert.equal(run.valid, false);
+    assert.ok(run.flags.includes('invalid'));
+    assert.ok(run.driver.reasons.includes(reason));
+  });
+}
+
+test('the expiry launch must open the app, reach readiness and go to the background', () => {
+  assert.equal(json('runs/ios-S5-success/run.json').valid, true);
+  for (const key of ['launch', 'background', 'no-ready', 'stale-ready']) {
+    const run = json(`runs/ios-S5-${key}/run.json`);
+    assert.equal(run.valid, false, key);
+    assert.ok(run.driver.reasons.includes('relaunch-failed'), key);
+  }
+});
+
 test('a late run is invalid and flagged', () => {
   const run = json('runs/ios-S1-off2-b01-0002/run.json');
   assert.equal(run.valid, false);
@@ -101,6 +215,9 @@ test('an evidence run', () => {
   assert.ok(existsSync(join(ios, dir, 'screen.mp4')));
   assert.ok(existsSync(join(ios, dir, 'app/s6-home.png')));
   assert.ok(existsSync(join(ios, dir, 'ledger-bodies/000002.bin')));
+  const exported = readFileSync(join(ios, dir, 'ledger.jsonl'), 'utf8');
+  assert.doesNotMatch(exported, /private-test-token/);
+  assert.match(exported, /application\/json/);
   assert.equal(json(`${dir}/screen.json`).startEpochMs, 1_795_000_000_000 + 2_000_000 - 1900);
   assert.equal(json(`${dir}/screen.json`).file, 'screen.mp4');
   assert.deepEqual(Object.keys(json(`${dir}/boxes.json`)), ['s6-home']);
@@ -113,6 +230,17 @@ test('startup launches', () => {
   const restored = json('runs/ios-S0startup-core-restored-1-bbbb/run.json');
   assert.equal(restored.scenario, 'S0-startup-restored');
   assert.equal(restored.metrics['M-ST-2'], undefined);
+});
+
+test('exports strip project tokens from launch settings and log copies', () => {
+  const run = join(results, 'ios@stack/runs/ios-S4stack-core-b00-0004');
+  for (const name of ['run.json', 'runner.json', 'driver.log', 'xcodebuild.log']) {
+    assert.doesNotMatch(readFileSync(join(run, name), 'utf8'), /private-launch-token/, name);
+  }
+  const plan = 'fieldtest-ios-smoke-smoke/plan.json';
+  assert.doesNotMatch(readFileSync(join(ios, 'ci/local', plan), 'utf8'), /private-launch-token/);
+  assert.match(readFileSync(join(artifacts, plan), 'utf8'), /private-launch-token/);
+  assert.match(readFileSync(join(run, 'driver.log'), 'utf8'), /-fmToolkit stack/);
 });
 
 test('a sweep run goes to its own platform folder, flagged warm-up', () => {

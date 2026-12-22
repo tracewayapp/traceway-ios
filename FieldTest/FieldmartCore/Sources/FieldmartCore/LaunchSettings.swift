@@ -98,6 +98,13 @@ public struct LaunchSettings: Equatable {
         if let raw = value("fmSessionInactivityMs"), let ms = Int(raw), ms > 0 { sessionInactivityMs = ms }
     }
 
+    /// The launch arguments are useful in the driver log, except for the project token.
+    public static func logArguments(_ arguments: [String]) -> String {
+        arguments.enumerated().map { index, value in
+            index > 0 && arguments[index - 1] == "-fmToken" ? "[redacted]" : value
+        }.joined(separator: " ")
+    }
+
     /// Parses `-key value` pairs as a process's arguments carry them.
     public init(arguments: [String]) {
         var values: [String: String] = [:]

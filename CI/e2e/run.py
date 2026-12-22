@@ -29,8 +29,11 @@ Flutter SDK's end-to-end check:
      reach the server, and the project's Mobile Performance dashboard
      charts them
 
-The replay is the wireframe gallery's recording when --gallery points at one
-(CI/wireframe/run.py --gh-run fetches it), else a synthetic screen.
+The default replay uses a synthetic screen. Supply --gallery to require a
+wireframe gallery recording (CI/wireframe/run.py --gh-run fetches it).
+
+Use a test project. The run writes telemetry and targets temporary rules
+and captures at its own installation. Existing rules can affect the results.
 
   python3 CI/e2e/run.py --base http://127.0.0.1:8092 --email .. --password .. \\
       [--project "iOS App"] [--gallery ~/.cache/tw-wireframe/ios] [--swift swift]
@@ -47,6 +50,7 @@ class Api:
     def __init__(self, base, email, password, project_name):
         self.base = base.rstrip('/')
         self.jwt = None
+        self.pending_deletes = set()
         status, body = self.call('POST', '/api/login', {'email': email, 'password': password}, project=False)
         if status != 200:
             sys.exit(f'login failed: {status} {body}')
@@ -76,6 +80,32 @@ class Api:
                 return r.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(errors='replace')[:400]
+
+    def create_config(self, kind, body):
+        # Even a failed run must leave the project's other rules and captures alone.
+        path = f'/api/sdk-config/{kind}'
+        status, result = self.call('POST', path, body)
+        if status in (200, 201):
+            if not isinstance(result, dict) or not result.get('id'):
+                raise ValueError(f'{path} returned no id for cleanup')
+            self.pending_deletes.add(f"{path}/{result['id']}")
+        return status, result
+
+    def remove_config(self, path):
+        if path not in self.pending_deletes:
+            raise ValueError(f'not created by this run: {path}')
+        status, _ = self.call('DELETE', path)
+        if status in (200, 204, 404):
+            self.pending_deletes.remove(path)
+        return status
+
+    def cleanup(self, check):
+        for path in list(self.pending_deletes):
+            try:
+                status = self.remove_config(path)
+                check(status in (200, 204, 404), f'cleaned up {path}', str(status))
+            except (OSError, ValueError) as error:
+                check(False, f'cleaned up {path}', str(error))
 
     def page(self, path, since, extra=None):
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -109,18 +139,28 @@ def attrs(record):
 
 
 def snapshot(api, since, instance):
-    logs = [r for r in api.page('/api/logs', since)
-            if (r.get('resourceAttributes') or {}).get('service.instance.id') == instance]
+    identity = {'key': 'service.instance.id', 'value': instance}
+    logs = api.page('/api/logs', since, {'attributeFilters': [dict(identity, scope='resource')]})
     names = {}
     for r in logs:
         name = event_name(r)
         names.setdefault('(console)' if name in ('', 'browser.console') else name, []).append(r)
-    # Span search rows carry no resource attributes: the run's spans are the
-    # SDK's since it started.
-    spans = [s for s in api.page('/api/spans/search', since) if s.get('scopeName') == 'traceway-ios']
-    issues = api.page('/api/exception-stack-traces', since, {'orderBy': 'last_seen'})
-    sessions = [s for s in api.page('/api/sessions', since)
-                if (s.get('attributes') or {}).get('service.instance.id') == instance]
+    sessions = api.page('/api/sessions', since, {'attributeFilters': [identity]})
+    # Span search results omit attributes. Filter before pagination, even
+    # when another copy of this SDK is using the same project.
+    spans = []
+    for session in sessions:
+        spans.extend(api.page('/api/spans/search', since, {'attributeFilters': [
+            {'key': 'session.id', 'value': session['id']}]}))
+    # The issue list is grouped across installations. Resolve the groups
+    # belonging to the occurrence IDs this installation actually sent.
+    hashes = set()
+    for issue_id in {attrs(r).get('traceway.exception.id') for r in logs} - {None}:
+        status, detail = api.call('POST', f'/api/exception-stack-traces/by-id/{issue_id}', {})
+        if status == 200:
+            hashes.add(detail['exception']['exceptionHash'])
+    issues = [group for group in api.page('/api/exception-stack-traces', since, {'orderBy': 'last_seen'})
+              if group['exceptionHash'] in hashes]
     return names, spans, issues, sessions
 
 
@@ -135,12 +175,31 @@ def recording(api, session):
 
 
 def is_rrweb(events):
-    return bool(events) and events[0].get('type') == 4 and any(e.get('type') == 2 for e in events)
+    return len(events) >= 2 and events[0].get('type') == 4 and events[1].get('type') == 2
+
+
+def streamed_events(events, issue_clip):
+    """This script records the issue first. A resize can add snapshots within that clip."""
+    if not is_rrweb(issue_clip) or events[:len(issue_clip)] != issue_clip:
+        return []
+    stream = events[len(issue_clip):]
+    if not is_rrweb(stream):
+        return []
+    boundary = issue_clip[-1].get('timestamp')
+    if boundary is None or stream[0].get('timestamp', -1) < boundary or stream[-1].get('timestamp', -1) <= boundary:
+        return []
+    return stream
 
 
 # The SDK's metrics a run without UIKit makes; the others need screens, frames and the main thread.
 SCRIPT_METRICS = {'app.session', 'app.user', 'app.user.affected', 'app.crash', 'app.request.duration',
                   'app.request.failed', 'app.request.failed.total'}
+
+
+def metric_slot(since):
+    # Each script spans several minutes. Rotate a bounded set of labels so
+    # adjacent scripts sharing a minute can still check exact counts.
+    return f'ios-{int(since.timestamp()) // 30 % 24}'
 
 
 def check_metrics(api, since, check):
@@ -151,6 +210,7 @@ def check_metrics(api, since, check):
     metrics_since = since.replace(second=0, microsecond=0)
 
     def metric(query):
+        query['tagFilters'] = {'custom.e2e_slot': metric_slot(since)}
         now = datetime.datetime.now(datetime.timezone.utc)
         status, body = api.call('POST', '/api/metrics/query', {
             'queries': [query], 'from': metrics_since.isoformat(),
@@ -214,6 +274,9 @@ def main():
     ap.add_argument('--out', default=os.path.expanduser('~/.cache/tw-ios-e2e/run'))
     args = ap.parse_args()
 
+    if args.gallery and not os.path.isfile(os.path.join(args.gallery, 'events.json')):
+        ap.error(f'--gallery requires an events.json file in {args.gallery}')
+
     api = Api(args.base, args.email, args.password, args.project)
     token = api.project.get('token')
     if not token:
@@ -221,9 +284,6 @@ def main():
     dsn = f"{token}@{args.base}"
     check = Check()
     since = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=5)
-    status, rules = api.call('GET', '/api/sdk-config/rules')
-    for rule in ((rules or {}).get('data') or []) if isinstance(rules, dict) else []:
-        api.call('DELETE', f"/api/sdk-config/rules/{rule['id']}")
     os.makedirs(args.out, exist_ok=True)
     state = os.path.join(args.out, 'state')
     control = os.path.join(args.out, 'control')
@@ -250,9 +310,11 @@ def main():
         nonlocal proc
         phases.clear()
         env = dict(os.environ, TRACEWAY_E2E_DSN=dsn, E2E_CONTROL_DIR=control, E2E_STATE_DIR=state,
-                   E2E_SCENARIO=scenario)
+                   E2E_SCENARIO=scenario, E2E_METRIC_SLOT=metric_slot(since))
         if args.gallery:
             env['E2E_GALLERY'] = os.path.abspath(args.gallery)
+        else:
+            env.pop('E2E_GALLERY', None)
         proc = subprocess.Popen(test_command, cwd=REPO,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace', env=env)
 
@@ -293,6 +355,7 @@ def main():
                 proc.wait(timeout=60)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
 
     try:
         launch('main')
@@ -311,6 +374,8 @@ def main():
         check(not spans, 'no HTTP span on the server yet', f'{len(spans)} spans')
         check(not issues, 'no issue yet', f'{len(issues)}')
         check(len(sessions) == 1, 'the session exists', f'{len(sessions)} sessions')
+        check(sessions and (sessions[0].get('attributes') or {}).get('user.id') == 'e2e-user',
+              'flushing a sign-in updates the session before any replay upload')
         images = (sessions[0].get('attributes') or {}).get('traceway.replay.images') if sessions else None
         check(images == 'wifi', 'the session names the replay images policy it started with, Wi-Fi only by default',
               f'{images}')
@@ -336,7 +401,8 @@ def main():
         actions = names.get('traceway.action', [])
         check(len(actions) == 1, 'the custom action was flushed', f'{len(actions)}')
         check(len(names.get('e2e_event', [])) == 1, 'the tracked event was flushed')
-        check(len(spans) == 1 and spans[0].get('name') == 'GET', 'the HTTP client span was flushed', f'{len(spans)} spans')
+        check(len(spans) == 1 and spans[0].get('scopeName') == 'traceway-ios' and spans[0].get('name') == 'GET',
+              'the HTTP client span was flushed', f'{len(spans)} spans')
 
         check(len(issues) == 1, 'one issue', f'{len(issues)} issues')
         record = attrs(names['exception'][0]) if names.get('exception') else {}
@@ -412,23 +478,27 @@ def main():
         check(JOURNEY_CAPTURE_SECONDS - 6 <= last <= JOURNEY_CAPTURE_SECONDS + 1, 'streaming ended with the capture',
               f'last streamed tick {last}')
         check('e2e after journey' not in bodies(names), 'logs are buffered again after the capture')
-        segments = recording(api, sessions[0]) if sessions else []
-        check(is_rrweb(segments), 'the session recording replays in rrweb', f'{len(segments)} events')
-        snapshots = sum(1 for e in segments if e.get('type') == 2)
-        check(snapshots >= 2, 'the session has the error clip and the streamed segments', f'{snapshots} full snapshots')
+        session = next((row for row in sessions if row['id'] == session_id), None)
+        merged = recording(api, session) if session else []
+        check(is_rrweb(merged), 'the session recording replays in rrweb', f'{len(merged)} events')
+        streamed = streamed_events(merged, events)
+        check(bool(streamed), 'the session has the error clip followed by a later recording',
+              f'{len(events)} issue events, {len(streamed)} streamed events')
         if not args.gallery:
-            check(any('url(data:image/png;base64,iVBOR' in json.dumps(event) for event in segments),
+            check(any('url(data:image/png;base64,iVBOR' in json.dumps(event) for event in streamed),
                   'a later independently playable segment retains its small PNG')
         go('journey_done')
 
         # ---- 4. a capture from the dashboard -------------------------------
         wait_phase('await_capture', 60)
         print('\n[4] a capture started from the dashboard, then cancelled')
-        status, capture = api.call('POST', '/api/sdk-config/captures', {
+        status, capture = api.create_config('captures', {
             'target': {'kind': 'instance', 'value': instance}, 'durationMinutes': 5,
             'lookbackSeconds': 60, 'replay': True, 'label': 'e2e'})
         check(status in (200, 201), 'capture created through the dashboard API', f'{status} {capture if status >= 300 else ""}')
-        capture_id = (capture or {}).get('id') if isinstance(capture, dict) else None
+        if status not in (200, 201):
+            sys.exit('capture creation failed')
+        capture_id = capture['id']
         go('await_capture')
         wait_phase('capture_running', 90)
         time.sleep(4)
@@ -447,7 +517,7 @@ def main():
         mine = [c for c in ((listing or {}).get('data') or []) if c.get('id') == capture_id] if isinstance(listing, dict) else []
         check(bool(mine) and (mine[0].get('status') or '').lower() == 'collecting', 'the dashboard sees the capture collecting',
               mine[0].get('status') if mine else str(listing)[:200])
-        status, _ = api.call('DELETE', f'/api/sdk-config/captures/{capture_id}')
+        status = api.remove_config(f'/api/sdk-config/captures/{capture_id}')
         check(status in (200, 204), 'capture cancelled', f'{status}')
         go('capture_running')
         wait_phase('capture_cancelled', 90)
@@ -458,8 +528,9 @@ def main():
         # ---- 5. a rule built from the selector the server recorded ---------
         print('\n[5] a remote rule whose click step is the selector the server recorded')
         selector = pay.get('browser.css_selector') or 'UIButton#pay'
-        status, body = api.call('POST', '/api/sdk-config/rules', {
-            'name': 'e2e remote click', 'enabled': True, 'conditions': {},
+        conditions = {'all': [{'key': 'service.instance.id', 'op': 'eq', 'value': instance}]}
+        status, body = api.create_config('rules', {
+            'name': 'e2e remote click', 'enabled': True, 'conditions': conditions,
             'settings': {'signals': {'custom': {'mode': 'stream', 'sampleRate': 1}},
                          'triggers': [{'id': 'e2e-remote-pay', 'name': 'Pay tapped',
                                        'steps': [{'match': {'event': {'type': 'click', 'value': selector}}}],
@@ -467,8 +538,8 @@ def main():
         })
         check(status in (200, 201), f'the server accepts the recorded selector {selector!r} in a rule',
               f'{status} {body if status >= 300 else ""}')
-        status, body = api.call('POST', '/api/sdk-config/rules', {
-            'name': 'e2e replay images off', 'enabled': True, 'conditions': {},
+        status, body = api.create_config('rules', {
+            'name': 'e2e replay images off', 'enabled': True, 'conditions': conditions,
             'settings': {'replay': {'images': 'off'}}})
         check(status in (200, 201), 'the server accepts a rule that turns replay images off',
               f'{status} {body if status >= 300 else ""}')
@@ -480,6 +551,8 @@ def main():
         check(len(remote_fired) == 1, 'the app matched the next tap against it', f'{len(remote_fired)}')
         check(len(names.get('e2e_paid', [])) == 1, 'the rule streamed its event', f"{len(names.get('e2e_paid', []))}")
         check(len(issues) == 1, 'still one issue', f'{len(issues)}')
+        check(any(s['id'] == session_id and 'user.id' not in (s.get('attributes') or {}) for s in sessions),
+              'the same session no longer carries the signed-out user')
         go('rule_tapped')
 
         # ---- 6. killed in the background, restarted ------------------------
@@ -501,6 +574,8 @@ def main():
               "its error brought up the log the killed run had buffered", f'{len(restored)}')
         crashes = [attrs(r) for r in names.get('exception', []) if attrs(r).get('traceway.crash') in (True, 'true')]
         check(len(crashes) == 1, "the earlier run's crash was reported", f'{len(crashes)}')
+        check(crashes and 'user.id' not in crashes[0] and restored and 'user.id' not in attrs(restored[0]),
+              "the previous crash and buffered log did not inherit the new user's identity")
         crash_stack = crashes[0].get('exception.stacktrace', '') if crashes else ''
         # The server symbolicates the binary-image frames; without the build's
         # dSYM uploaded a frame names its image and offset.
@@ -509,6 +584,8 @@ def main():
                    or '2dd71042118432be8f92dd4e3d3fe24a 0x460 TracewayExample' in crash_stack),
               'the crash carries its iOS stack trace, symbolicated by the server', crash_stack[:160])
         messages = names.get('traceway.message', [])
+        check(any(attrs(r).get('user.id') == 'e2e-second-user' for r in messages),
+              'the new user is attached to the message after restart')
         check(any((r.get('body') or '') == 'e2e after restart' or 'e2e after restart' in json.dumps(r) for r in messages),
               'the message after the restart was sent', f'{len(messages)} messages')
         check(len(issues) >= 3, 'the crash, the message and the second error are issues', f'{len(issues)}')
@@ -521,8 +598,12 @@ def main():
         # ---- 7. metrics and the default dashboard --------------------------
         check_metrics(api, since, check)
     finally:
-        if proc is not None and proc.poll() is None:
-            proc.kill()
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        finally:
+            api.cleanup(check)
 
     with open(os.path.join(args.out, 'result.json'), 'w') as f:
         json.dump({'instance': instance, 'session': session_id, 'project': api.project['id'],

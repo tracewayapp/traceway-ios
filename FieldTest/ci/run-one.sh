@@ -27,11 +27,16 @@ VARIANT=$3
 EVIDENCE=${4:-0}
 shift 4 || true
 EXTRA="$*"
+EXTRA_JSON=$(printf '%s' "$EXTRA" | node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  const { redactLaunchTokens } = await import(process.argv[1]);
+  console.log(JSON.stringify(redactLaunchTokens(readFileSync(0, "utf8"))));
+' "$FT/harness/lib.mjs") || exit 1
 RUN_DIR="$OUT/runs/$RUN_ID"
 mkdir -p "$RUN_DIR"
 read -r APP_ID EXE <<< "$(app_for_variant "$VARIANT")"
 XCTESTRUN=$(xctestrun_file)
-log "run $RUN_ID: $SCENARIO $VARIANT evidence=$EVIDENCE app=$APP_ID $EXTRA"
+log "run $RUN_ID: $SCENARIO $VARIANT evidence=$EVIDENCE app=$APP_ID $EXTRA_JSON"
 
 # 1. Clean state.
 for id in "$SDK_APP_ID" "$OFF_APP_ID"; do
@@ -131,22 +136,31 @@ if [ -n "$RELAUNCH_MS" ] && [ "$APP_ID" = "$SDK_APP_ID" ]; then
   read -r -a EXTRA_ARGS <<< "$EXTRA"
   RELAUNCH_START=$(now_ms)
   log "relaunch of $RUN_ID $((RELAUNCH_START - END_MS)) ms after the driver ended"
+  # Keep the artifacts even if simctl fails. The processor evaluates this
+  # launch separately from the already completed XCUITest journey.
+  LAUNCH_STATUS=0
+  HOME_STATUS=0
+  TERMINATE_STATUS=0
   xcrun simctl launch "$UDID" "$APP_ID" -fmRun "$RUN_ID-relaunch" -fmVariant "$VARIANT" -fmScenario "$SCENARIO" \
     -fmEvidence 0 -fmCampaign "${FM_CAMPAIGN:-manual}" -fmTarget "ios-simulator $SIM_NAME $SIM_RUNTIME" \
-    ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "$RUN_DIR/relaunch.log" 2>&1 || true
+    ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} > "$RUN_DIR/relaunch.log" 2>&1 || LAUNCH_STATUS=$?
   sleep 15
   # The standard ending: another app comes to the front (the SDK flushes, its
   # metrics with the killed session's memory peak among them), 5 s, kill.
-  xcrun simctl launch "$UDID" com.apple.Preferences >> "$RUN_DIR/relaunch.log" 2>&1 || true
+  xcrun simctl launch "$UDID" com.apple.Preferences >> "$RUN_DIR/relaunch.log" 2>&1 || HOME_STATUS=$?
   # Settings takes seconds to come up on a fresh Simulator: the flush needs
   # its background time after that.
   sleep 12
-  xcrun simctl terminate "$UDID" "$APP_ID" >> "$RUN_DIR/relaunch.log" 2>&1 || true
+  xcrun simctl terminate "$UDID" "$APP_ID" >> "$RUN_DIR/relaunch.log" 2>&1 || TERMINATE_STATUS=$?
   xcrun simctl terminate "$UDID" com.apple.Preferences > /dev/null 2>&1 || true
   RELAUNCH_END=$(now_ms)
+  if [ -n "$DATA" ]; then
+    cp "$DATA/Documents/fm-markers/$RUN_ID-relaunch.jsonl" "$RUN_DIR/relaunch-markers.jsonl" 2>/dev/null || true
+  fi
   curl -s -m 40 "$GATEWAY/ctl/quiet?run=$RUN_ID&ms=5000&timeout=30000" > "$RUN_DIR/relaunch-quiet.json" || true
   cat > "$RUN_DIR/relaunch.json" <<EOF2
-{"runId": "$RUN_ID-relaunch", "afterMs": $RELAUNCH_MS, "startEpochMs": $RELAUNCH_START, "endEpochMs": $RELAUNCH_END}
+{"runId": "$RUN_ID-relaunch", "afterMs": $RELAUNCH_MS, "startEpochMs": $RELAUNCH_START, "endEpochMs": $RELAUNCH_END,
+ "launchStatus": $LAUNCH_STATUS, "homeStatus": $HOME_STATUS, "terminateStatus": $TERMINATE_STATUS}
 EOF2
 fi
 
@@ -167,7 +181,7 @@ fi
 
 cat > "$RUN_DIR/runner.json" <<EOF
 {"runId": "$RUN_ID", "scenario": "$SCENARIO", "variant": "$VARIANT", "evidence": $([ "$EVIDENCE" = "1" ] && echo true || echo false),
- "app": "$APP_ID", "extra": "$EXTRA", "xcodebuildStatus": $STATUS, "startEpochMs": $START_MS, "endEpochMs": $END_MS,
+ "app": "$APP_ID", "extra": $EXTRA_JSON, "xcodebuildStatus": $STATUS, "startEpochMs": $START_MS, "endEpochMs": $END_MS,
  "simulator": "$SIM_NAME", "runtime": "$SIM_RUNTIME", "udid": "$UDID"}
 EOF
 exit 0

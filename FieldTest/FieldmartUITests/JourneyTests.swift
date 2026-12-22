@@ -23,7 +23,10 @@ class JourneyTests: XCTestCase {
         XCTContext.runActivity(named: "FM driver start: out \(config.out.path), run \(config.run), "
             + "scenario \(config.scenario), app \(config.app)") { _ in }
         // What the test runner was given, before anything can go wrong.
-        let environment = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("FM_") }
+        // The driver logs the launch arguments separately, with the token removed.
+        let environment = ProcessInfo.processInfo.environment.filter {
+            $0.key.hasPrefix("FM_") && $0.key != "FM_EXTRA_ARGS" && $0.key != "FM_TOKEN"
+        }
             .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
         let start = "testJourney started \(Date())\nout \(config.out.path)\nbundle \(Bundle(for: JourneyTests.self).bundlePath)\n"
             + environment + "\n"

@@ -9,8 +9,9 @@
 // the background (another app comes to the front), 5 s, terminate.
 // Writes checkpoints.json and driver.json in the shape the driver uses.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { redactLaunchTokens } from '../harness/lib.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((pairs, value, index, all) => {
@@ -30,37 +31,52 @@ const key = journey.scenarios[scenario] ? scenario
   : Object.keys(journey.scenarios).find((k) => k.startsWith(`${scenario}-`));
 const steps = journey.scenarios[key].steps;
 const durationMs = journey.scenarios[key].durationMs;
-const byName = Object.fromEntries(steps.filter((s) => s.do === 'checkpoint').map((s) => [s.name, s]));
+const pending = new Map(steps.filter((s) => s.do === 'checkpoint' && (!s.platforms || s.platforms.includes('ios')))
+  .map((s) => [s.name, s]));
 
 const simctl = (...argv) => execFileSync('xcrun', ['simctl', ...argv], { encoding: 'utf8' });
 const launchArgs = ['-fmRun', run, '-fmVariant', variant, '-fmScenario', scenario, '-fmEvidence', '1',
   '-fmAutopilot', '1', '-fmMarkers', markersFile, '-fmCampaign', args.campaign || 'manual', ...extra];
 if (args.target) launchArgs.push('-fmTarget', args.target);
 const launchStartMs = Date.now();
-note(`launch ${app} ${launchArgs.join(' ')}`);
+note(`launch ${app} ${redactLaunchTokens(launchArgs.join(' '))}`);
 simctl('launch', '--terminate-running-process', udid, app, ...launchArgs);
 const launchEndMs = Date.now();
 
-const seen = new Set();
+const flags = new Set();
+let read = 0;
 const checkpoints = [];
 let t0 = null;
 let done = null;
 const deadline = Date.now() + durationMs + 90_000;
 while (!done && Date.now() < deadline) {
-  const lines = existsSync(markersFile) ? readFileSync(markersFile, 'utf8').split('\n').filter(Boolean) : [];
-  for (const line of lines) {
-    if (seen.has(line)) continue;
-    seen.add(line);
+  // MarkerWriter appends newline-terminated records. Count complete lines so
+  // two identical checkpoint records are still detected as a duplicate.
+  const lines = existsSync(markersFile) ? readFileSync(markersFile, 'utf8').split('\n') : [];
+  for (; read < lines.length - 1; read++) {
     let marker;
-    try { marker = JSON.parse(line); } catch { continue; }
+    try { marker = JSON.parse(lines[read]); } catch { continue; }
     if (marker.name === 'FM_READY' && t0 === null) { t0 = marker.epochMs; note(`T0 ${t0}`); }
     if (marker.name === 'FM_DONE') { done = marker.epochMs; note('FM_DONE'); }
     if (marker.name === 'FM_CP' && marker.detail && !marker.detail.startsWith('mark:')) {
       const name = marker.detail;
+      const step = pending.get(name);
+      if (!step) {
+        flags.add('checkpoint-mismatch');
+        note(`unexpected or duplicate checkpoint ${name}`);
+        continue;
+      }
+      pending.delete(name);
       const shotStart = Date.now();
       const file = `app/${name}.png`;
-      try { simctl('io', udid, 'screenshot', join(out, file)); } catch (error) { note(`screenshot ${name}: ${error}`); }
-      const step = byName[name] || {};
+      try {
+        simctl('io', udid, 'screenshot', join(out, file));
+        if (!statSync(join(out, file)).size) throw new Error('empty screenshot');
+      } catch (error) {
+        flags.add('screenshot-failed');
+        note(`screenshot ${name}: ${error}`);
+        continue;
+      }
       checkpoints.push({
         name, epochMs: marker.epochMs, tMs: t0 === null ? null : marker.epochMs - t0, scenario,
         shows: step.shows || [], hides: step.hides || [], masked: step.masked || [],
@@ -73,13 +89,18 @@ while (!done && Date.now() < deadline) {
   }
   execFileSync('sleep', ['0.1']);
 }
-if (!done) note('no FM_DONE before the deadline');
+if (!done) { flags.add('no-done'); note('no FM_DONE before the deadline'); }
+if (t0 === null) { flags.add('no-ready'); note('no FM_READY'); }
+if (pending.size) {
+  flags.add('checkpoint-mismatch');
+  note(`missing checkpoints: ${[...pending.keys()].join(', ')}`);
+}
 
 // The standard ending: to the background (another app in front), 5 s, terminate.
 const endStart = Date.now();
-try { simctl('launch', udid, 'com.apple.Preferences'); } catch (error) { note(`background: ${error}`); }
+try { simctl('launch', udid, 'com.apple.Preferences'); } catch (error) { flags.add('ending-failed'); note(`background: ${error}`); }
 execFileSync('sleep', ['5']);
-try { simctl('terminate', udid, app); } catch (error) { note(`terminate: ${error}`); }
+try { simctl('terminate', udid, app); } catch (error) { flags.add('ending-failed'); note(`terminate: ${error}`); }
 try { simctl('terminate', udid, 'com.apple.Preferences'); } catch {}
 note(`ending took ${Date.now() - endStart} ms`);
 
@@ -87,6 +108,6 @@ writeFileSync(join(out, 'checkpoints.json'), JSON.stringify(checkpoints, null, 2
 writeFileSync(join(out, 'driver.json'), JSON.stringify({
   run, scenario, scenarioKey: key, variant, app, evidence: true, driver: 'autopilot (no XCUITest)',
   device: { width: 440, height: 956, scale: 3 }, t0EpochMs: t0, t0Source: 'FM_READY marker file', launchStartEpochMs: launchStartMs, launchEndEpochMs: launchEndMs,
-  durationMs, endEpochMs: t0 === null ? null : t0 + durationMs, doneEpochMs: done, flags: done ? [] : ['no-done'],
+  durationMs, endEpochMs: t0 === null ? null : t0 + durationMs, doneEpochMs: done, flags: [...flags],
 }, null, 2) + '\n');
 writeFileSync(join(out, 'driver.log'), log.join('\n') + '\n');

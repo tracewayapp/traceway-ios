@@ -80,6 +80,11 @@ jobs:
       - name: Test simulator release gate
         run: ruby CI/test_release_gate.rb
 
+      - name: Test the end-to-end and gallery runners offline
+        run: |
+          python3 -m unittest discover -s CI/e2e -p test_run.py
+          python3 -m unittest discover -s CI/wireframe -p test_run.py
+
       - name: swift build
         run: swift build
 
@@ -88,6 +93,13 @@ jobs:
 
       - name: swift test (host = macOS)
         run: swift test
+
+      - name: Test Fieldmart models with the shared fixtures
+        working-directory: FieldTest
+        run: |
+          node --test harness/test/process.test.mjs
+          node harness/test/fixture-samples.mjs "$RUNNER_TEMP/fieldmart-samples"
+          FM_SAMPLES="$RUNNER_TEMP/fieldmart-samples" swift test --package-path FieldmartCore
 
       - name: Compile for iOS device + simulator
         run: |

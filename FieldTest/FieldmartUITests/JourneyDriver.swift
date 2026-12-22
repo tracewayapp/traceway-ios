@@ -81,7 +81,7 @@ final class JourneyDriver {
         try? FileManager.default.removeItem(at: config.markersFile)
 
         app.launchArguments = config.launchArguments(scenarioSettings: scenario.settings)
-        log.write("launch \(app.launchArguments.joined(separator: " "))")
+        log.write("launch \(LaunchSettings.logArguments(app.launchArguments))")
         launchStartMs = FMClock.nowMs()
         app.launch()
         launchEndMs = FMClock.nowMs()

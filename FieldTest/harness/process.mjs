@@ -22,15 +22,15 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fixturesHash, journeyHash } from './hashes.mjs';
 import {
   captureReports, captureTimes, crashedBeforeEnd, logText, networkMetrics, probeMetrics, readJson, readJsonLines, round,
-  samplesFile, sessionFromMarkers, splitProbe, startupMetrics,
+  redactLaunchTokens, samplesFile, sessionFromMarkers, splitProbe, startupMetrics,
 } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -105,6 +105,8 @@ function ledgerLines(file) {
 }
 
 const allowedFlags = new Set(['late', 'noisy', 'crashed', 'retry', 'budget-exhausted', 'capture-mode', 'warmup', 'invalid']);
+const failedActions = new Set(['waitFor-failed', 'element-missing', 'type-skipped', 'pick-failed', 'reveal-failed', 'invalid',
+  'no-ready', 'no-done', 'checkpoint-mismatch', 'screenshot-failed', 'ending-failed']);
 
 // iOS platform note (GATE1.md, 2026-11-28): only steps that act on the app
 // count for lateness; a run is late if one starts more than lateLimitMs
@@ -138,8 +140,38 @@ function ledgerFor(root, runId, dest, evidence) {
       '--run', runId, '--upstream', upstream, '--speed', speed]);
     writeFileSync(marker, JSON.stringify({ at: new Date().toISOString(), upstream, speed }) + '\n');
   }
-  run('node', [join(tools, 'gateway', 'ledger.mjs'), 'export', '--ledger', ledgerDir, '--run', runId, '--to', dest,
-    ...(evidence ? [] : ['--no-bodies'])]);
+  // The shared tool writes files one at a time. Redact its input first so
+  // credentials cannot reach results even if the export is interrupted.
+  const staged = mkdtempSync(join(tmpdir(), 'fm-ledger-'));
+  try {
+    for (const suffix of ['.jsonl', '.forward.jsonl', '.fx.jsonl']) {
+      const source = join(ledgerDir, runId + suffix);
+      if (!existsSync(source)) continue;
+      const rows = readFileSync(source, 'utf8').split('\n').filter(Boolean).map((line, index) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          // A SyntaxError can quote the original request headers.
+          throw new Error(`Invalid ledger entry in ${basename(source)} at row ${index + 1}`);
+        }
+      });
+      for (const row of rows) {
+        for (const k of Object.keys(row.headers || {})) if (k.toLowerCase() === 'authorization') delete row.headers[k];
+        if (suffix !== '.fx.jsonl' && row.body) row.body = relative(staged, join(ledgerDir, row.body));
+      }
+      writeFileSync(join(staged, 'report' + suffix), rows.map(row => JSON.stringify(row) + '\n').join(''));
+    }
+    run('node', [join(tools, 'gateway', 'ledger.mjs'), 'export', '--ledger', staged, '--run', 'report', '--to', dest,
+      ...(evidence ? [] : ['--no-bodies'])]);
+  } finally {
+    rmSync(staged, { recursive: true, force: true });
+  }
+}
+
+function copyTextArtifact(src, dest, name) {
+  const file = join(src, name);
+  if (!existsSync(file)) return;
+  writeFileSync(join(dest, name), redactLaunchTokens(readFileSync(file, 'utf8')));
 }
 
 /** One run folder of 05-RESULTS-FORMAT.md §2 from a CI run folder. */
@@ -147,6 +179,7 @@ function buildRun(root, runId, planEntry, env) {
   const src = join(root, 'runs', runId);
   const driver = readJson(join(src, 'driver.json'), {});
   const runner = readJson(join(src, 'runner.json'), {});
+  const extra = redactLaunchTokens(runner.extra || planEntry?.extra || '');
   const evidence = Boolean(runner.evidence ?? planEntry?.evidence ?? driver.evidence);
   const scenarioKey = driver.scenario || runner.scenario || planEntry?.scenario;
   const tag = tagOf(runId, scenarioKey);
@@ -182,6 +215,20 @@ function buildRun(root, runId, planEntry, env) {
 
   const flags = new Set(['capture-mode']);
   for (const f of driver.flags || []) if (allowedFlags.has(f) && f !== 'late') flags.add(f);
+  const reasons = (driver.flags || []).filter(f => failedActions.has(f));
+  // Earlier autopilot runs flagged a missing FM_DONE but accepted it without FM_READY.
+  if ((driver.driver?.startsWith('autopilot') || runner.driver === 'autopilot') &&
+      t0 === null && !reasons.includes('no-ready')) reasons.push('no-ready');
+  // Older artifacts recorded only the time window of this separate launch.
+  const relaunch = readJson(join(src, 'relaunch.json'));
+  if (relaunch?.launchStatus !== undefined) {
+    const ready = readJsonLines(join(src, 'relaunch-markers.jsonl')).some(m =>
+      m.name === 'FM_READY' && m.epochMs >= relaunch.startEpochMs && m.epochMs <= relaunch.endEpochMs);
+    if (!ready || relaunch.launchStatus !== 0 || relaunch.homeStatus !== 0 || relaunch.terminateStatus !== 0) {
+      reasons.push('relaunch-failed');
+    }
+  }
+  if (reasons.length) flags.add('invalid');
   const late = lateness(driver);
   if (late.late) flags.add('late');
   const crashed = end ? crashedBeforeEnd(host, end) : false;
@@ -194,14 +241,14 @@ function buildRun(root, runId, planEntry, env) {
   // noise floor says how much that matters. The average is kept in run.json.
   if (planEntry?.warmup) flags.add('warmup');
   const finished = Boolean(driver.steps?.length || driver.doneEpochMs);
-  const valid = finished && !flags.has('late') && !flags.has('crashed');
+  const valid = finished && !flags.has('late') && !flags.has('crashed') && !flags.has('invalid');
 
   const run = {
     runId,
     campaign,
     platform,
     target: `ios-simulator ${runner.simulator || env.simulator || ''} ${runner.runtime || env.simulatorRuntime || ''}`.trim()
-      + (tag ? ` (${runner.extra || planEntry?.extra || tag})` : ''),
+      + (tag ? ` (${extra || tag})` : ''),
     scenario,
     variant: runner.variant || driver.variant || planEntry?.variant,
     block: planEntry?.block ?? null,
@@ -229,11 +276,11 @@ function buildRun(root, runId, planEntry, env) {
       lateRule: `acting steps (all but checkpoint, mark, release, idle) more than ${late.limit} ms late (iOS platform note)`,
       typeMode: driver.typeMode || null, quiescence: driver.quiescence || null,
       launchToT0Ms: t0 && driver.launchStartEpochMs ? t0 - driver.launchStartEpochMs : null,
-      xcodebuildStatus: runner.xcodebuildStatus ?? null, notes: driver.notes || [],
+      xcodebuildStatus: runner.xcodebuildStatus ?? null, notes: driver.notes || [], reasons,
     },
     frames: { nominalMs: nominalFrameMs, screenMaxFps: maxFps, count: frames.length },
     hostOtherPctAvg: round(otherAvg, 1),
-    extra: runner.extra || planEntry?.extra || '',
+    extra,
   };
   writeFileSync(join(dest, 'run.json'), JSON.stringify(run, null, 2) + '\n');
   writeFileSync(join(dest, 'samples.jsonl'),
@@ -248,8 +295,8 @@ function buildRun(root, runId, planEntry, env) {
   writeFileSync(join(dest, 'app.log'), logText(readJsonLines(join(src, 'app.log.ndjson'))));
   // relaunch.json: when the harness opened the app again after the run (E-04, E-14's window).
   for (const name of ['driver.log', 'driver.json', 'actions.json', 'xcodebuild.log', 'host-samples.jsonl', 'runner.json', 'relaunch.json',
-    'fxlog-counts.json', 'quiet.json', 'ps-top.jsonl', 'autopilot.log', 'autopilot-app.log']) {
-    if (existsSync(join(src, name))) copyFileSync(join(src, name), join(dest, name));
+    'relaunch-markers.jsonl', 'fxlog-counts.json', 'quiet.json', 'ps-top.jsonl', 'autopilot.log', 'autopilot-app.log']) {
+    copyTextArtifact(src, dest, name);
   }
   if (evidence) copyEvidence(src, dest, processLog);
   return { ...run, dir: dest };
@@ -325,7 +372,7 @@ for (const root of roots(artifacts)) {
   const keep = join(platformDir, 'ci', ghRun || 'local', name);
   mkdirSync(keep, { recursive: true });
   for (const file of ['env.json', 'plan.json', 'sim.json', 'gateway.log', 'fixtures-check.log']) {
-    if (existsSync(join(root, file))) copyFileSync(join(root, file), join(keep, file));
+    copyTextArtifact(root, keep, file);
   }
   for (const folder of ['build', 'launch-check', 'startup']) {
     if (existsSync(join(root, folder))) cpSync(join(root, folder), join(keep, folder), { recursive: true });

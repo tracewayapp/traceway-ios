@@ -3,6 +3,11 @@
 // 05-RESULTS-FORMAT.md §2–3. No I/O here except the small readers.
 import { existsSync, readFileSync } from 'node:fs';
 
+/** Launch options appear both as command lines and as argument arrays in XCTest output. */
+export function redactLaunchTokens(text) {
+  return text.replace(/(-fmToken(?:\s+|["']\s*,\s*["']|=))[^"'\s\\]+/g, '$1[redacted]');
+}
+
 export function readJson(file, fallback = null) {
   try {
     return JSON.parse(readFileSync(file, 'utf8'));

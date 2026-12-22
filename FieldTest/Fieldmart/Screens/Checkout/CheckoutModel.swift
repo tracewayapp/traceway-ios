@@ -26,9 +26,13 @@ final class CheckoutModel: ObservableObject {
     @Published var cardName = ""
     @Published var saveCard = false
     @Published var tip: Double = 10
-    @Published var promo = ""
+    @Published private var promoEntry = PromoEntry()
+    var promo: String {
+        get { promoEntry.text }
+        set { promoEntry.text = newValue }
+    }
+    var appliedPromo: String? { promoEntry.appliedCode }
     @Published var promoOptions: [Promo] = []
-    @Published var appliedPromo: String?
     @Published var menuChoice: Int?
     @Published var quantities = [1, 2, 1]
     @Published var rating = 0
@@ -36,13 +40,13 @@ final class CheckoutModel: ObservableObject {
     @Published var agreed = false
     @Published var orderNumber: String?
     @Published var placing = false
+    @Published var orderFailed = false
     @Published var showCountry = false
     @Published var showDate = false
     @Published var showEdit = false
 
     private let env = AppEnvironment.shared
     private var promoWork: DispatchWorkItem?
-    private var suppressPromoQuery = false
 
     init() {
         registerAutopilot()
@@ -71,21 +75,14 @@ final class CheckoutModel: ObservableObject {
 
     /// Type-ahead for the promo field, 250 ms after the last change.
     func promoChanged(_ text: String) {
+        guard text == promo else { return }
         promoWork?.cancel()
-        if suppressPromoQuery {
-            suppressPromoQuery = false
-            return
-        }
-        appliedPromo = nil
-        let query = text.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            promoOptions = []
-            return
-        }
+        promoOptions = []
+        guard let query = promoEntry.query else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             self.env.client.json(self.env.urls.promos(query)) { [weak self] json in
-                guard let self = self, let json = json, self.promo.trimmingCharacters(in: .whitespaces) == query else {
+                guard let self = self, let json = json, self.promoEntry.query == query else {
                     return
                 }
                 self.promoOptions = Array(Fixtures.promos(json).prefix(8))
@@ -97,9 +94,8 @@ final class CheckoutModel: ObservableObject {
 
     func applyPromo(_ index: Int) {
         guard index >= 0, index < promoOptions.count else { return }
-        suppressPromoQuery = true
-        promo = promoOptions[index].code
-        appliedPromo = promoOptions[index].code
+        promoWork?.cancel()
+        promoEntry.apply(promoOptions[index])
         promoOptions = []
     }
 
@@ -111,6 +107,7 @@ final class CheckoutModel: ObservableObject {
     func place() {
         guard !placing else { return }
         placing = true
+        orderFailed = false
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withFullDate]
         let body: [String: Any] = [
@@ -118,16 +115,18 @@ final class CheckoutModel: ObservableObject {
             "address": address, "city": city, "postcode": postcode, "country": country,
             "deliveryDate": formatter.string(from: deliveryDate), "window": window, "leaveAtDoor": leaveAtDoor,
             "giftWrap": giftWrap, "giftNote": giftNote, "cardName": cardName, "saveCard": saveCard,
-            "tipPercent": Int(tip.rounded()), "promo": appliedPromo ?? promo, "rating": rating, "notes": notes,
+            "tipPercent": Int(tip.rounded()), "promo": promo, "rating": rating, "notes": notes,
             "items": quantities, "instructions": menuChoice.map { FMText.menuItems[$0] } ?? "",
         ]
         env.client.post(env.urls.checkout, body: body) { [weak self] json, status in
             guard let self = self else { return }
             self.placing = false
-            if let json = json, (200..<300).contains(status) {
-                self.orderNumber = Fixtures.orderNumber(json) ?? "FM-000000"
-                self.env.cart.clear()
+            guard let json = json, (200..<300).contains(status), let number = Fixtures.orderNumber(json) else {
+                self.orderFailed = true
+                return
             }
+            self.orderNumber = number
+            self.env.cart.clear()
         }
     }
 
@@ -138,9 +137,10 @@ final class CheckoutModel: ObservableObject {
         deliveryDate = Calendar.current.startOfDay(for: Date()); window = 0
         leaveAtDoor = false; giftWrap = false; giftNote = ""
         card = ""; expiry = ""; cvv = ""; cardName = ""; saveCard = false; tip = 10
-        suppressPromoQuery = true; promo = ""; promoOptions = []; appliedPromo = nil
+        promoWork?.cancel()
+        promoEntry = PromoEntry(); promoOptions = []
         menuChoice = nil; quantities = [1, 2, 1]; rating = 0; notes = ""; agreed = false
-        orderNumber = nil; placing = false
+        orderNumber = nil; placing = false; orderFailed = false
     }
 
     private func registerAutopilot() {

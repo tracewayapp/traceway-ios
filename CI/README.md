@@ -139,6 +139,12 @@ and the Chromium build of the machine that runs `run.py`; the committed
 with Chromium. A simulator of another size has no baseline and is only held to
 the fidelity floors.
 
+A gallery needs an app picture for every selected checkpoint. If a checkpoint
+already has an entry in the baseline, the checker needs its reference PNG too.
+`--update-baseline` accepts intentional changes to the references. It requires
+rendering and leaves the baseline intact if the recording, fidelity floors,
+geometry or dashboard checks fail.
+
 ### The gallery in the dashboard
 
 `--dashboard` plays the run in the real dashboard. Given a running Traceway
@@ -189,10 +195,24 @@ earlier run's crash reported and symbolicated by the server. The default synthet
 screen also checks an image-heavy clip falls back to layout and a later
 segment retains its image.
 
+Use a dedicated test project because existing rules can affect results. The
+runner targets its temporary rules and captures to the test installation and
+removes them on exit, including when a check fails. Run
+`python3 -m unittest discover -s CI/e2e -p test_run.py` to check cleanup
+without a server.
+
 ```sh
 python3 CI/e2e/run.py --base http://127.0.0.1:8082 --email you@example.com --password … \
     [--gallery ~/.cache/tw-wireframe/ios]
 ```
+
+## Fieldmart result files
+
+Keep the original test plan and gateway ledger private. Copies made with
+`FieldTest/shared/gateway/ledger.mjs export` retain the authorization header
+even with `--no-bodies`. Use `FieldTest/harness/process.mjs` to prepare results.
+It removes authorization before exporting ledgers and strips the project
+token from copied launch arguments.
 
 ## Firebase Test Lab (real-device)
 

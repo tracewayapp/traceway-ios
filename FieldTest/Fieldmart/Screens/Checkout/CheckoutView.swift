@@ -336,6 +336,9 @@ struct CheckoutView: View {
             LabeledField(label: FMText.Checkout.notes) {
                 TextEditor(text: $model.notes).fmEditor(height: 96).fmID("fm-checkout-notes")
             }
+            if model.orderFailed {
+                Text("The order could not be confirmed. Please try again.").foregroundColor(.red)
+            }
             Button { model.place() } label: {
                 Text(FMText.Checkout.place)
                     .font(.headline)
@@ -346,6 +349,7 @@ struct CheckoutView: View {
             }
             .buttonStyle(.plain)
             .fmID("fm-checkout-place")
+            .disabled(model.placing)
         }
     }
 

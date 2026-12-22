@@ -111,6 +111,12 @@ final class LaunchSettingsTests: XCTestCase {
         XCTAssertEqual(settings.attributes(target: "sim")["fm.scenario"], "S6")
     }
 
+    func testLaunchLogHidesEveryTokenWithoutChangingTheLaunch() {
+        let args = ["-fmToken", "first-token", "-fmToolkit", "stack", "-fmToken", "second-token"]
+        XCTAssertEqual(LaunchSettings.logArguments(args), "-fmToken [redacted] -fmToolkit stack -fmToken [redacted]")
+        XCTAssertEqual(LaunchSettings(arguments: args).token, "second-token")
+    }
+
     func testRunIdIsChecked() {
         XCTAssertEqual(LaunchSettings(arguments: ["-fmRun", "bad id!"]).run, "manual")
         XCTAssertTrue(LaunchSettings.isValidRunId("ios-S0-off-b00-ffff"))
@@ -155,6 +161,33 @@ final class ModelTests: XCTestCase {
         XCTAssertNil(products[1].compareAtCents)
         XCTAssertEqual(Fixtures.total(page), 2000)
         XCTAssertEqual(Fixtures.products(json("[{\"id\":1,\"title\":\"A\"}]")).count, 1)
+    }
+
+    func testCheckoutRequiresAnOrderNumber() {
+        for body in ["{}", #"{"order":null}"#, #"{"order":" "}"#, #"{"order":"FM-123"}"#] {
+            XCTAssertNil(Fixtures.orderNumber(json(body)), body)
+        }
+    }
+
+    func testEditingAnExactPromoSelectionClearsTheOldCode() {
+        var entry = PromoEntry()
+        entry.text = "FIELD10"
+        entry.apply(Promo(code: "FIELD10", label: "Ten percent"))
+        XCTAssertEqual(entry.appliedCode, entry.text)
+        XCTAssertNil(entry.query)
+        entry.text = "FIELD15"
+        XCTAssertNil(entry.appliedCode)
+        XCTAssertEqual(entry.query, "FIELD15")
+    }
+
+    func testFirstPromoEditAfterResetStartsASearch() {
+        var entry = PromoEntry()
+        entry.apply(Promo(code: "FIELD10", label: "Ten percent"))
+        entry = PromoEntry()
+        XCTAssertNil(entry.query)
+        XCTAssertNil(entry.appliedCode)
+        entry.text = " F "
+        XCTAssertEqual(entry.query, "F")
     }
 
     func testCandlesAndOthers() {

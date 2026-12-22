@@ -21,7 +21,8 @@ const runs = [
   { runId: 'ios-S1-off-b01-0001', scenario: 'S1', variant: 'off', block: 1, orderInBlock: 0, evidence: false, warmup: false, extra: '' },
   { runId: 'ios-S1-off2-b01-0002', scenario: 'S1', variant: 'off2', block: 1, orderInBlock: 1, evidence: false, warmup: false, extra: '' },
   { runId: 'ios-S6-stream-img-ev-0003', scenario: 'S6', variant: 'stream-img', block: null, orderInBlock: 0, evidence: true, warmup: false, extra: '' },
-  { runId: 'ios-S4stack-core-b00-0004', scenario: 'S4', variant: 'core', block: 0, orderInBlock: 0, evidence: false, warmup: true, extra: '-fmToolkit stack' },
+  { runId: 'ios-S4stack-core-b00-0004', scenario: 'S4', variant: 'core', block: 0, orderInBlock: 0, evidence: false, warmup: true,
+    extra: '-fmToolkit stack -fmToken private-launch-token' },
 ];
 write('plan.json', JSON.stringify({ mode: 'smoke', scenario: 'smoke', seed: 1, runs }, null, 2));
 write('env.json', JSON.stringify({
@@ -35,6 +36,10 @@ runs.forEach((plan, index) => {
   const durationMs = { S1: 75_000, S4: 60_000, S6: 300_000 }[plan.scenario];
   const end = t0 + durationMs;
   const out = `runs/${plan.runId}`;
+  if (plan.extra) {
+    write(`${out}/driver.log`, `launch -fmRun ${plan.runId} ${plan.extra}\n`);
+    write(`${out}/xcodebuild.log`, '["-fmToken", "private-launch-token"]\n');
+  }
   // The process uses 0.25 s CPU per second (25 %), 0.1 s of it on the main
   // thread; footprint 100 MB, 120 MB in the last 20 s; 60 frames a second
   // of 16,667 µs with one 800 ms frame.
@@ -87,6 +92,7 @@ runs.forEach((plan, index) => {
   // The gateway's ledger folder: <run>.jsonl, <run>.fx.jsonl, bodies/<run>/.
   const sdk = plan.variant.startsWith('off') ? [] : [
     { seq: 1, run: plan.runId, recvEpochMs: t0 + 2000, method: 'POST', path: '/api/otel/v1/logs', status: 200,
+      headers: { authorization: 'Bearer private-test-token', 'content-type': 'application/json' },
       wireBytes: 2048, decodedBytes: 9000, body: `bodies/${plan.runId}/000001.bin`, mode: 'capture' },
     { seq: 2, run: plan.runId, recvEpochMs: t0 + 12000, method: 'POST', path: '/api/recordings', status: 200,
       wireBytes: 30_720, decodedBytes: 200_000, body: `bodies/${plan.runId}/000002.bin`, mode: 'capture' },
